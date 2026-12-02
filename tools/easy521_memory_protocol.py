@@ -46,6 +46,33 @@ PROFILES = MappingProxyType({
     "cur-error-list": ("_CurErrLst", "_sERR_LST", 4048, 0x06200700, "CSV line76+SysDataType"),
     "cur-error-instances": ("_CurErrInst", "DINT[42]", 1344, 0x06201900, "CSV line75+SysVarDef"),
 })
+# Linux-only additions deliberately do not expand the pinned Windows helper's
+# profile contract. D200's encoded operand comes from the current native BESS
+# stprog.o type8 symbol, not a raw ARM pointer or the old GVT allocation.
+# The USB alias and array byte order require their own physical observation.
+NATIVE_ONLY_PROFILES = MappingProxyType({
+    "bess-output-mailbox": ("D200..D211", "WORD[12]", 192, 0x00400C80,
+                            "native-bess-D200-type8; USB alias candidate"),
+    # Current DEV VarNameAndAddr.csv independently lists this entire symbol:
+    # 0x06380000 / 304 bits. Preserve all bytes; member offsets and NET2/shared
+    # port mode must be verified against the matching SysDataType definition.
+    "ethernet-status": ("_Ethernet", "BYTE[38]", 304, 0x06380000,
+                        "current DEV VarNameAndAddr.csv _Ethernet root"),
+    # Fixed destination for the first autonomous FC03 experiment. The D-address
+    # formula follows the independently observed D200 type8 binding; D300 and
+    # the contiguous array remain a new mapping requiring target validation.
+    "simulator-read-image": ("D300..D327", "WORD[28]", 448, 0x004012C0,
+                             "fixed FC03 experiment destination; D-binding inference"),
+    "modbus-master-first": ("_MbTcpMst[0]", "BYTE[16]", 128, 0x06380200,
+                            "current DEV root / SDK _sMB_TCP_MST first-slot candidate"),
+    "cur-error-first": ("_CurErrLst first entry", "BYTE[14]", 112, 0x06200700,
+                        "report41 quantity INT plus first INT/INT/DINT/DINT record"),
+    "bess-client-diagnostics": ("D220..D251", "WORD[32]", 512, 0x00400DC0,
+                                "native client MAIN diagnostic-v1 candidate"),
+    "bess-client-io": ("D1000..D1171", "WORD[172]", 2752, 0x00403E80,
+                        "native client rawTCP fixed parameter/socket/buffer map; target interpretation candidate"),
+})
+NATIVE_PROFILES = MappingProxyType({**PROFILES, **NATIVE_ONLY_PROFILES})
 _HEADER = struct.Struct("<HBBHHBB")
 _ITEM = struct.Struct("<III")
 
@@ -64,14 +91,20 @@ def profile_info(profile: str) -> dict:
     Unknown names raise ProtocolError. Addresses remain opaque vendor symbols.
     The returned dictionary cannot change the immutable internal profile table.
     """
-    if not isinstance(profile, str) or profile not in PROFILES:
+    if not isinstance(profile, str) or profile not in NATIVE_PROFILES:
         raise ProtocolError("E_PROFILE", "Select an existing fixed memory-read profile")
-    symbol, iec_type, bits, address, source = PROFILES[profile]
+    symbol, iec_type, bits, address, source = NATIVE_PROFILES[profile]
     return {"profile": profile, "symbol": symbol, "iec_type": iec_type,
             "width_bits": bits, "address_u32": address, "address_hex": hex(address),
             "address_semantics": "opaque_vendor_symbol", "allocation_source": source,
-            "allocation_csv_sha256": CSV_SHA256,
-            "allocation_gvt_sha256": GVT_SHA256 if source == "GVT+CSV" else None}
+            "allocation_csv_sha256": ("ebdd331ebf5732c6377c09db368862d75ab73ad14b5f44d5a3776ee7a17e6e75"
+                                       if profile == "ethernet-status" else
+                                       None if profile in NATIVE_ONLY_PROFILES else CSV_SHA256),
+            "allocation_gvt_sha256": GVT_SHA256 if source == "GVT+CSV" else None,
+            **({"binding_source_native_object_sha256": "75dfdc01583adc52d3f58fd99daea9579117f2d04d4aad5ec60d96c19943d7aa",
+                "native_profile": "bess-native-existing-allocation-v1",
+                "binding_scope": "D200 symbol only; USB alias and array layout need separate verification"}
+               if profile == "bess-output-mailbox" else {})}
 
 
 def _sequence(sequence):
@@ -190,6 +223,40 @@ def parse_read_response(frame: bytes, *, request: bytes, profile: str) -> dict:
     elif profile == "cur-error-instances":
         value = {"instances_i32": list(struct.unpack("<42i", raw)),
                  "address_values_are_opaque": True, "device_error_semantics_verified": False}
+    elif profile == "bess-output-mailbox":
+        # USB returns native little-endian uint16 words. DINT/REAL mailbox pairs
+        # still have high word first, per the ST contract; no whole-array swap.
+        # Mailbox flags, bookends and limits are checked by output_frame in the
+        # observer, not accepted merely because the memory response correlates.
+        value = {"words": list(struct.unpack("<12H", raw)),
+                 "layout_source": "native mailbox C adapter / MAILBOX_PROTOCOL.md",
+                 "usb_alias_verified": False}
+    elif profile == "ethernet-status":
+        value = {"bytes": list(raw), "words_le": list(struct.unpack("<19H", raw)),
+                 "member_offsets_verified": False, "port_mode": "unknown"}
+    elif profile == "simulator-read-image":
+        value = {"words": list(struct.unpack("<28H", raw)),
+                 "mapping_verified": False, "source_freshness": "unknown"}
+    elif profile == "modbus-master-first":
+        value = {"bytes": list(raw), "words_le": list(struct.unpack("<8H", raw)),
+                 "member_offsets_verified": False}
+    elif profile == "cur-error-first":
+        quantity, code, component, location, timestamp = struct.unpack("<hhhii", raw)
+        if not 0 <= quantity <= 42:
+            raise ProtocolError("E_DIAGNOSTIC_COUNT", "Current-error quantity is outside0..42")
+        value = {"quantity": quantity,
+                 "first": {"error_code_u16": code & 0xFFFF,
+                           "component_id_u16": component & 0xFFFF,
+                           "location_i32": location, "timestamp_i32": timestamp}
+                          if quantity else None, "complete_error_list": False}
+    elif profile == "bess-client-diagnostics":
+        value = {"words": list(struct.unpack("<32H", raw)),
+                 "layout_source": "tools/bess_native_client_main.c publish() diagnostic-v1",
+                 "physical_client_execution_verified": False}
+    elif profile == "bess-client-io":
+        value = {"words": list(struct.unpack("<172H", raw)),
+                 "layout_source": "tools/bess_native_client_main.c fixed D1000..1171 map",
+                 "physical_tcp_binding_verified": False}
     else:
         value = struct.unpack("<f", raw)[0]
         if not math.isfinite(value):

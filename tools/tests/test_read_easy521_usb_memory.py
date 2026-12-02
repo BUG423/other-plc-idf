@@ -68,6 +68,21 @@ def test_preview_has_zero_external_calls_and_no_lease(monkeypatch):
     assert result["ok"] and result["status"]=="preview" and not result["device_access"]
 
 
+@pytest.mark.parametrize("execute", [False, True])
+def test_native_only_mailbox_profile_is_rejected_before_windows_preflight(monkeypatch, execute):
+    def forbidden(*args, **kwargs):
+        pytest.fail("native-only profile reached a Windows resource or USB operation")
+    monkeypatch.setattr(reader, "runtime_asset", forbidden)
+    monkeypatch.setattr(reader, "ResourceLease", forbidden)
+    monkeypatch.setattr(reader.secrets, "randbits", forbidden)
+    result = reader.read_memory(profile="bess-output-mailbox", execute=execute,
+                                busid="7-2", runner=forbidden)
+    assert not result["ok"] and not result["device_access"]
+    assert result["stage"] == "arguments" and result["diagnostics"][0]["code"] == "E_PROFILE"
+    assert "bess-output-mailbox" not in reader.PROFILES
+    assert "bess-output-mailbox" in reader.codec.NATIVE_ONLY_PROFILES
+
+
 def test_fixed_marker_candidate_binds_evidence_but_does_not_claim_hardware_calibration(env):
     fake=FakeRunner(lease_directory=env[0]);result=execute(env,fake)
     assert result["ok"] and result["status"]=="candidate-observed" and result["value_candidate"]==52102.0

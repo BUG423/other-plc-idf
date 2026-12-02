@@ -1,0 +1,240 @@
+{
+  "schema": "plcidf.bess.net2-delivery-status.v1",
+  "recorded_at_utc": "2026-12-02T07:45:54.293085+00:00",
+  "required_flow": "Simulator -> PLC NET2 Modbus TCP client -> original ST control -> simulator P/Q; USB programming and read-only monitoring",
+  "wire": {
+    "peer_ipv4": "192.168.5.13",
+    "port": 502,
+    "unit_id": 1,
+    "type": "IEEE754 binary64",
+    "byte_order": "big",
+    "register_order": "big",
+    "read": {
+      "function": 3,
+      "address": 0,
+      "count": 28,
+      "channels": [
+        "Vpu",
+        "Pline",
+        "Qline",
+        "loading",
+        "SOC",
+        "Pess",
+        "Qess"
+      ]
+    },
+    "writes": [
+      {
+        "function": 16,
+        "channel": "Pcmd",
+        "address": 28,
+        "count": 4
+      },
+      {
+        "function": 16,
+        "channel": "Qcmd",
+        "address": 32,
+        "count": 4
+      }
+    ]
+  },
+  "device_access": "paused-because-user-reported-occupied; no automatic polling or programming",
+  "delivery_complete": false,
+  "source": {
+    "python_sha256": "49fba9353edacf488d69c92f8b54ac89e0558f035e833cfa7d9f427a3179693c",
+    "st_path": "examples/open_linux/bess_supervisor/mailbox/main.st",
+    "st_sha256": "3f611669588a47755092f5eac6fb846d8822f44bd57b57b0d472af0da7356196",
+    "algorithm_changed_this_round": false,
+    "transport_binary64_internal_real32": true
+  },
+  "last_observed_plc_application": {
+    "scope": "historical observation before user reported occupancy; current third-party state unknown",
+    "mode": "read-only-probe; business disabled",
+    "download": {
+      "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/client-read-only-probe-download.json",
+      "sha256": "dbf103d8ca47930bf3dd8efa1f9b278b15f4d4014d12ca29ee0f4ac63a9885e4"
+    },
+    "independent_17_file_readback": {
+      "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/client-read-only-probe-readback.json",
+      "sha256": "dacd8231330b5253f1198fa114be3382db21eb21080cbc406880591b3a5ee5e7"
+    },
+    "diagnostic": {
+      "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/client-read-only-probe-diagnostics-first.json",
+      "sha256": "e3720f394cd30d74fa5acbc5a55be8d2f11f8ba9577681641790382de4d3f8cd"
+    },
+    "raw_io": {
+      "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/client-read-only-probe-io-first.json",
+      "sha256": "c01bbd21ef32c820ca2a4af8c70bb8ff27c204da0db5c9f9646a15de7ab1de2c"
+    },
+    "connect_error_id": 111,
+    "close_error_id": 9,
+    "read_generation": 0,
+    "p_q_writes": 0,
+    "cpu_permanent_identity": null
+  },
+  "usb_observation": {
+    "artifact": {
+      "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/client-read-only-probe-usb-monitor.json",
+      "sha256": "6d017b9edd9e00d0b5d6bb785fb4d58de9909a540f967c8c8d46585c524bdad0"
+    },
+    "valid_frames": 10,
+    "unknown_frames": 0,
+    "scope": "diagnostic publication and fault status; not successful Modbus cycles"
+  },
+  "last_fixed_source_pc_test": {
+    "artifact": {
+      "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/pc-simulator-windows-read-detailed.json",
+      "sha256": "e9b650f44f7a643ef099361d750ae34f52b3fdc59ef0bd0eabe855e840eeda7c"
+    },
+    "source_ipv4": "192.168.5.10",
+    "result": "ConnectionRefused",
+    "socket_error": 10061,
+    "scope": "historical physical source test; service availability must be checked on next use"
+  },
+  "candidates": {
+    "single_cycle": {
+      "status": "complete-candidate-preflight-passed-not-deployed",
+      "build_report": {
+        "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/ready-single-cycle-build/build-report.json",
+        "sha256": "bc83a453f22ac01e5d19905852e2dc4da8340cef3e84c0fdb42b43d1e917c3b0"
+      },
+      "flags": {
+        "business_enable": true,
+        "max_cycles": 1,
+        "nominal_scan_ms": 5,
+        "target_dispatch_return": 1
+      },
+      "application": {
+        "role": "stprog",
+        "path": "/home/zss/workspace/repo_governance_work/other-plc-idf/.plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/ready-single-cycle-build/stprog.o",
+        "size": 165436,
+        "sha256": "dbc74c7cb981a8f152b93c5e8db2ae69278dd04f43cb4b30e154dfd1b9bdad78"
+      },
+      "candidate_manifest": {
+        "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/ready-single-cycle-candidate/application-candidate.json",
+        "sha256": "e1227db68408777b8fdb87e12723fe898c3e318ffcbe6848f4f7c6b4f900b628"
+      },
+      "preview": {
+        "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/ready-single-cycle-preview.json",
+        "sha256": "b7679753cd7e8732c140696ee406b32b15ab2172cfa9f59bc1ef7caf0e3faa7a"
+      },
+      "checked_snapshot_count": 123,
+      "hardware_acceptance": "pending-device-availability"
+    },
+    "continuous": {
+      "status": "complete-candidate-preflight-passed-not-deployed",
+      "build_report": {
+        "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/ready-continuous-build/build-report.json",
+        "sha256": "8cb7ed411703510950ba8b9196abaffce58bc859377024594e9c1e453aceb963"
+      },
+      "flags": {
+        "business_enable": true,
+        "max_cycles": 0,
+        "nominal_scan_ms": 5,
+        "target_dispatch_return": 1
+      },
+      "application": {
+        "role": "stprog",
+        "path": "/home/zss/workspace/repo_governance_work/other-plc-idf/.plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/ready-continuous-build/stprog.o",
+        "size": 165412,
+        "sha256": "d7005aa545bdc4e1e84db069f802d7c0539f9a6c42c17223c81fb9ebab2fd3aa"
+      },
+      "candidate_manifest": {
+        "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/ready-continuous-candidate/application-candidate.json",
+        "sha256": "2bd0ddd8164ed8f4c23922a0fac4984e36685c736e10564d6f04f31f5a9c3abd"
+      },
+      "preview": {
+        "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/ready-continuous-preview.json",
+        "sha256": "bec94ff9dd5a906ad0f7e44157cc1032cbe9fb63a6770d092b6578a9a108a4f7"
+      },
+      "checked_snapshot_count": 123,
+      "hardware_acceptance": "pending-device-availability"
+    },
+    "read_only": {
+      "status": "complete-candidate-preflight-passed-not-deployed",
+      "build_report": {
+        "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/ready-read-only-build/build-report.json",
+        "sha256": "fe027a93eb9de0a99f6f6725282ba2fb8ab04676fd1bb1a9aa60c717dd6d47c4"
+      },
+      "flags": {
+        "business_enable": false,
+        "max_cycles": 1,
+        "nominal_scan_ms": 5,
+        "read_only_probe": true,
+        "target_dispatch_return": 1
+      },
+      "application": {
+        "role": "stprog",
+        "path": "/home/zss/workspace/repo_governance_work/other-plc-idf/.plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/ready-read-only-build/stprog.o",
+        "size": 165420,
+        "sha256": "371d7bb694f93f66f347f69b46a09f18c590c0ada06349485550078b1c498f49"
+      },
+      "candidate_manifest": {
+        "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/ready-read-only-candidate/application-candidate.json",
+        "sha256": "e9b48b32f8a7faea1ed2ba85e774602bcb042c0fc292d3aefc8b1b645dc0b1a6"
+      },
+      "preview": {
+        "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/ready-read-only-preview.json",
+        "sha256": "628d16e3a4f34e7d61ae2174f4b2255f6c8f88b2da0a6bf969ae8851278782a1"
+      },
+      "checked_snapshot_count": 123,
+      "hardware_acceptance": "pending-device-availability"
+    }
+  },
+  "monitor_command": ".venv/bin/python tools/observe_bess_native_client_usb.py --execute --samples 20 --interval-ms 200 --timeout-s 15 --output NEW.json",
+  "acceptance_remaining": [
+    "NET2 read-only candidate: verify simulator service with one complete FC03 and seven valid values; no control writes",
+    "Single-cycle full application: independent file readback, USB read generation and original-control submission, P ACK then Q ACK",
+    "Continuous application: observe multiple autonomous completed P/Q cycles and original measurement feedback over USB; no PC control or forwarding"
+  ],
+  "limits": {
+    "physical_scan_period_ms": null,
+    "end_to_end_latency_ms": null,
+    "source_measurement_age_ms": null,
+    "circuit_stability_verified": false,
+    "ack_is_not_physical_response": true,
+    "unknown_write_policy": "lock; no automatic retry, reconnect, replay or zero write"
+  },
+  "review": "docs/management/PLC_NET2_REVIEW_2026-12-02.json",
+  "checks": {
+    "native_main_host_ubsan": {
+      "passed": 13,
+      "physical_execution": false
+    },
+    "deployment_guard": {
+      "passed": 83,
+      "device_access": false
+    },
+    "diagnostic_observer_host": {
+      "passed": 49,
+      "device_access": false
+    },
+    "notes": "Separate necessary suites; not a claim that all repository tests or hardware acceptance passed."
+  },
+  "resumption": {
+    "device_access_requires_availability": true,
+    "no_user_powershell_or_windows_compiler_required": true,
+    "target_dispatch_return": 1,
+    "mode_switches": {
+      "read_only": [
+        "--read-only-probe",
+        "--target-dispatch-return",
+        "1"
+      ],
+      "single_cycle": [
+        "--target-dispatch-return",
+        "1"
+      ],
+      "continuous": [
+        "--continuous",
+        "--target-dispatch-return",
+        "1"
+      ]
+    },
+    "unknown_write": "Stop and reconcile read-only; do not RUN/reload/replay to clear it."
+  },
+  "handoff": {
+    "document": "docs/management/PLC_NET2_HANDOFF_2026-12-02.md",
+    "inventory": "docs/management/PLC_NET2_HANDOFF_2026-12-02.json"
+  }
+}

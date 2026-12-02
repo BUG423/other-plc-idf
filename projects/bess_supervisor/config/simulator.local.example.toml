@@ -1,0 +1,17 @@
+# 原 Python → 仿真机 binary64 协议的电脑回环模板。
+# 127.0.0.1:1502 只代表本机测试服务，不代表已有 PLC 或真实仿真机。
+# 本模板不会启动服务，也不执行控制算法。
+[bess]
+host = "127.0.0.1"
+port = 1502
+unit_id = 1
+timeout_s = 3.0
+protocol = "simulator_binary64"
+binding_verified = false
+
+# 未知 provenance 字段省略，输出 null；不能填写虚构的设备身份。
+[bess.provenance]
+# source_sha256 = "实际源文件SHA-256"
+# build_id = "实际构建标识"
+# deployment_id = "实际部署候选标识"
+# target_identity = "本次已核对的目标身份"

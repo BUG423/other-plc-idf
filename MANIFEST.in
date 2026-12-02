@@ -6,6 +6,7 @@ include plc/tools/autoshop_ui.ps1
 include plc/tools/read_autoshop_online.ps1
 include plc/tools/read_easy521_usb_memory.ps1
 include plc/tools/read_easy521_usb_runtime.ps1
+include plc/tools/setup_easy521_usb_host.ps1
 include plc/tools/compile_vendor_st.ps1
 include tools/prepare_vendor_st.py
 include tools/compile_vendor_st.py
@@ -46,3 +47,14 @@ include examples/open_linux/analog_hysteresis/scenarios.json
 include examples/open_linux/analog_hysteresis/README.md
 include examples/open_linux/analog_hysteresis/AGENTS.md
 include tools/bootstrap_open_linux.py
+include examples/open_linux/bess_supervisor/main.st
+include examples/open_linux/bess_supervisor/plcidf.json
+include examples/open_linux/bess_supervisor/scenarios.json
+include examples/open_linux/bess_supervisor/README.md
+include examples/open_linux/bess_supervisor/mailbox/main.st
+include examples/open_linux/bess_supervisor/mailbox/plcidf.json
+include examples/open_linux/bess_supervisor/mailbox/scenarios.json
+include projects/bess_supervisor/config/commissioning.example.toml
+include projects/bess_supervisor/config/bench.loopback.example.toml
+include projects/bess_supervisor/COMMISSIONING.md
+include projects/bess_supervisor/MAILBOX_PROTOCOL.md

@@ -1,10 +1,14 @@
 # 储能自适应控制器 PLC 移植
 
+当前 PLC-IDF 实际 ST 编译入口为 [bess_supervisor](../examples/open_linux/bess_supervisor/)，PC 输入测量/PLC 输出策略的候选时序为 [mailbox](../examples/open_linux/bess_supervisor/mailbox/)。2026-12-01 的 WSL 实际编译、逐状态比较、ARM 对象与完整下装缺口见[新增验证记录](easy521/VALIDATION_2026-12-01.md)。下文保留既有目标与历史验收范围。
+
 > **Easy521-0808TN 用户注意：** 实际 AutoShop 工程请使用 [`easy521/`](easy521/) 目录中的 LiteST/REAL32 专用版。本目录下的 `LREAL/USINT` 通用版仅作双精度算法参考和差分验证，不能直接粘贴到 Easy521 LiteST。
 
 2026-09-28 已完成 Easy521 原生 AutoShop 工程、零错误编译和两轮 28/28 厂商模拟器验收。用户授权并确认隔离后，正式 DEV 已通过 USB 下载且程序校验一致，原工程备份仍保留；三次 RUN 请求均失败，设备仍 STOP，硬件用例和周期验收未完成。独立硬件 BENCH 已编译，尚未下载。最新方法和限制见 [实际厂商验收报告](easy521/HARDWARE_COMMISSIONING_REPORT.md)。
 
 本目录给出 `modbus_realtime.py` 中 `control()` 的 IEC 61131-3 Structured Text 实现。控制公式、门限、在线辨识、低压/过载状态机及原 20 维延迟状态均与 Python 和 SLX 中的 `Supervisor Step` 对齐。
+
+原始 [SLX 模型与 Word 逻辑图](../projects/bess_supervisor/models/README.md)已归入 BESS 项目；[AutoShop 入门教程](../docs/usage/AutoShop_Easy521入门教程.md)与[旧代码编写和测试报告](../docs/reports/legacy/README.md)分别归入使用说明和历史报告。原文件内容未改，历史路径解释见[目录整理记录](../docs/management/REPOSITORY_LAYOUT_2026-12-02.md)。Python 参考文件仍位于仓库根目录。
 
 ## 文件
 

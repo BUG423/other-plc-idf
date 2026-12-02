@@ -1,5 +1,7 @@
 # 汇川 Easy521-0808TN / AutoShop 专用版本
 
+2026-12-01 新增 WSL/Linux 实际编译执行工程、7 场景邮箱候选验收，以及完整 REAL32 算法 ARM 对象实验，见[当日验证记录](VALIDATION_2026-12-01.md)。完整原生应用的多变量绑定、静态实例加载、数学 ABI 与任务调度仍未验收，以下 AutoShop 记录不代表本轮使用 Windows 编译器。
+
 本目录是针对汇川 `Easy521-0808TN` 的 AutoShop LiteST 版本。不要把上一级通用 IEC 文件直接粘贴到 AutoShop：本控制器采用 `BOOL`、`INT`、`DINT` 和 32 位 `REAL`，不使用通用版本的 `LREAL` 和 `USINT`。
 
 ## 已建立的实际工程（2026-09-28）

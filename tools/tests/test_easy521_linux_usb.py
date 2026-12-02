@@ -226,11 +226,119 @@ class FakeLibusb:
         return [name for name, args in self.calls]
 
 
+class ScopedDriverUsb(FakeLibusb):
+    """CDC parent-driver substitute; no real kernel binding is exercised."""
+
+    def __init__(self, *, control_active=1, data_active=1, detach_rc=0,
+                 reattach_rc=0, stuck_data=False, reattach_raises=False, **kwargs):
+        super().__init__(**kwargs)
+        self.driver_active = {0: control_active, 1: data_active}
+        self.detach_rc, self.reattach_rc = detach_rc, reattach_rc
+        self.stuck_data, self.reattach_raises = stuck_data, reattach_raises
+        for name in ("detach_kernel_driver", "attach_kernel_driver"):
+            def implementation(*args, name=name):
+                self.calls.append((name, args))
+                return getattr(self, "_" + name)(*args)
+            setattr(self, "libusb_" + name, FakeFunction(implementation))
+
+    def _kernel_driver_active(self, handle, interface):
+        return self.driver_active[interface]
+
+    def _detach_kernel_driver(self, handle, interface):
+        assert interface == 0
+        if self.detach_rc == 0:
+            self.driver_active[0] = 0
+            if not self.stuck_data:
+                self.driver_active[1] = 0
+        return self.detach_rc
+
+    def _attach_kernel_driver(self, handle, interface):
+        assert interface == 0
+        if self.reattach_raises:
+            raise OSError("mock restore failure")
+        if self.reattach_rc == 0:
+            self.driver_active = {0: 1, 1: 1}
+        return self.reattach_rc
+
+
 def execute(tmp_path, fake=None, **kwargs):
     fake = FakeLibusb() if fake is None else fake
     return usb.read_fixed(execute=True, device=kwargs.pop("device", "001:004"),
                           lease_directory=tmp_path, backend_factory=lambda: usb.Libusb1Transport(library=fake),
                           **kwargs)
+
+
+def test_explicit_scoped_driver_takeover_detaches_control_then_releases_data_then_restores(tmp_path):
+    fake = ScopedDriverUsb()
+    result = execute(tmp_path, fake, detach_kernel_driver=True)
+    assert result["ok"] and fake.driver_active == {0: 1, 1: 1}
+    record = result["transport_record"]
+    assert record["kernel_driver_detach_rc"] == record["kernel_driver_reattach_rc"] == 0
+    assert record["kernel_driver_after_detach_rc"] == 0
+    assert fake.names.count("detach_kernel_driver") == fake.names.count("attach_kernel_driver") == 1
+    assert fake.names.index("detach_kernel_driver") < fake.names.index("claim_interface")
+    assert fake.names.index("release_interface") < fake.names.index("attach_kernel_driver") < fake.names.index("close")
+    assert len(fake.sent) == 1
+
+
+def test_default_session_and_preview_never_detach_a_bound_driver(tmp_path):
+    fake = ScopedDriverUsb()
+    result = execute(tmp_path, fake)
+    assert not result["ok"] and not fake.sent
+    assert "detach_kernel_driver" not in fake.names and "attach_kernel_driver" not in fake.names
+    def forbidden():
+        pytest.fail("Preview loaded libusb")
+    preview = usb.read_fixed(detach_kernel_driver=True, backend_factory=forbidden)
+    assert preview["status"] == "preview"
+
+
+@pytest.mark.parametrize("options", [{"control_active": 0, "data_active": 1},
+                                     {"control_active": -12}, {"data_active": -12},
+                                     {"detach_rc": -6}, {"stuck_data": True}])
+def test_unknown_unsupported_or_failed_driver_takeover_never_sends(tmp_path, options):
+    fake = ScopedDriverUsb(**options)
+    result = execute(tmp_path, fake, detach_kernel_driver=True)
+    assert not result["ok"] and not fake.sent
+    assert "claim_interface" not in fake.names
+    if options.get("stuck_data"):
+        assert fake.names.count("attach_kernel_driver") == 1
+    else:
+        assert "attach_kernel_driver" not in fake.names
+
+
+def test_already_free_driver_does_not_lookup_optional_symbols_or_detach(tmp_path):
+    fake = ScopedDriverUsb(control_active=0, data_active=0)
+    del fake.libusb_detach_kernel_driver, fake.libusb_attach_kernel_driver
+    result = execute(tmp_path, fake, detach_kernel_driver=True)
+    assert result["ok"] and len(fake.sent) == 1
+
+
+@pytest.mark.parametrize("failure", [{"claim": -6}, {"send_rc": -7},
+                                    {"receive_rc": -7}])
+def test_detached_control_is_restored_after_claim_send_or_receive_failure(tmp_path, failure):
+    fake = ScopedDriverUsb(**failure)
+    result = execute(tmp_path, fake, detach_kernel_driver=True)
+    assert not result["ok"] and fake.driver_active == {0: 1, 1: 1}
+    assert fake.names.count("detach_kernel_driver") == fake.names.count("attach_kernel_driver") == 1
+    if "claim" not in failure:
+        assert len(fake.sent) == 1 and result["request_outcome"] == "unknown"
+
+
+@pytest.mark.parametrize("restore", [{"reattach_rc": -6}, {"reattach_raises": True}])
+def test_restore_failure_does_not_accept_frame_or_mask_unknown_timeout(tmp_path, restore):
+    fake = ScopedDriverUsb(send_rc=-7, **restore)
+    result = execute(tmp_path, fake, detach_kernel_driver=True)
+    assert not result["ok"] and result["request_outcome"] == "unknown" and len(fake.sent) == 1
+    assert "send fixed read request" in result["diagnostics"][-1]["message"]
+    assert result["transport_record"]["cleanup_errors"]
+    assert fake.names[-3:] == ["close", "free_device_list", "exit"]
+
+
+def test_restore_failure_after_complete_response_is_not_accepted(tmp_path):
+    fake = ScopedDriverUsb(reattach_rc=-6)
+    result = execute(tmp_path, fake, detach_kernel_driver=True)
+    assert not result["ok"] and len(fake.sent) == 1
+    assert result["transport_record"]["kernel_driver_reattach_rc"] == -6
 
 
 def diagnostic_frame(profile, raw, sequence=0x1234):
@@ -532,6 +640,8 @@ def test_library_initialization_failure_does_not_exit_unowned_context(tmp_path):
 
 @pytest.mark.parametrize("suffix", ["runtime", "memory"])
 def test_existing_reader_native_cli_preview_never_touches_external_resources(suffix, capsys, monkeypatch):
+    from plc_idf import usb_automation
+
     spec = importlib.util.spec_from_file_location(
         "native_cli_" + suffix, Path(__file__).parents[1] / f"read_easy521_usb_{suffix}.py")
     reader = importlib.util.module_from_spec(spec)
@@ -541,16 +651,31 @@ def test_existing_reader_native_cli_preview_never_touches_external_resources(suf
     monkeypatch.setattr(C, "CDLL", forbidden)
     monkeypatch.setattr(reader, "run_command", forbidden)
     monkeypatch.setattr(reader, "ResourceLease", forbidden)
+    monkeypatch.setattr(usb_automation, "manage_usb", forbidden)
+    monkeypatch.setattr(usb_automation, "load_config", forbidden)
     assert reader.main(["--transport", "linux-native"]) == 0
     output = json.loads(capsys.readouterr().out)
     assert output["status"] == "preview" and output["linux_native_usb"]
+
+    # Address-less execution now performs automatic host preparation. Its
+    # failure must stop before native USB access, without retrying preparation.
+    preparations = []
+    def preparation_fails(cfg, **kwargs):
+        preparations.append(kwargs)
+        return {"ok": False, "status": "failed", "error": "offline preparation fixture"}
+    monkeypatch.setattr(usb_automation, "load_config", lambda: object())
+    monkeypatch.setattr(usb_automation, "manage_usb", preparation_fails)
     assert reader.main(["--transport", "linux-native", "--execute"]) == 1
     output = json.loads(capsys.readouterr().out)
-    assert not output["device_access"]
+    assert not output["device_access"] and output["plc_request_outcome"] == "not-started"
+    assert output["stage"] == "host-prepare" and output["status"] == "host-prepare-failed"
+    assert len(preparations) == 1
+    assert preparations[0]["action"] == "ensure" and preparations[0]["execute"] is True
     assert reader.main(["--transport", "linux-native", "--busid", "7-2"]) == 1
     assert json.loads(capsys.readouterr().out)["stage"] == "arguments"
     assert reader.main(["--linux-device", "001:004"]) == 1
     assert json.loads(capsys.readouterr().out)["stage"] == "arguments"
+    assert len(preparations) == 1
 
 
 @pytest.mark.parametrize("suffix", ["runtime", "memory"])

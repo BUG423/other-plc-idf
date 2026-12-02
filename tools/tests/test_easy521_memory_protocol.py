@@ -34,6 +34,74 @@ def test_every_profile_is_fixed_and_round_trips_request(profile):
     assert result["address_semantics"]=="opaque_vendor_symbol"
 
 
+def test_native_mailbox_array_has_independent_word_order_and_candidate_scope():
+    profile = 'bess-output-mailbox'
+    request = codec.build_read_request(profile=profile, sequence=0x1234)
+    assert request.hex() == '1600010334120000010001000000800c4000c0000000'
+    words = [0, 123, 15, 16961, 3, 0xBE4C, 0xCCCD, 0x3DCC, 0xCCCD, 3, 0, 123]
+    raw = struct.pack('<12H', *words)
+    response = (struct.pack('<HBBHHBBIII', 46, 1, 3, 0x1234, 0, 2, 0,
+                            1, 0x00400C80, 192) + raw)
+    decoded = codec.parse_read_response(response, request=request, profile=profile)
+    assert decoded['value_candidate']['words'] == words
+    assert decoded['data_hex'] == raw.hex() and decoded['hardware_verified'] is False
+    assert decoded['value_candidate']['usb_alias_verified'] is False
+    assert decoded['allocation_gvt_sha256'] is None and decoded['allocation_csv_sha256'] is None
+    assert profile not in codec.PROFILES and profile in codec.NATIVE_PROFILES
+    for mutation in (response[:-1], response + b'\0', changed(response, 14, struct.pack('<I', 0x00400C90))):
+        with pytest.raises(codec.ProtocolError):
+            codec.parse_read_response(mutation, request=request, profile=profile)
+
+
+def test_ethernet_root_is_a_fixed_read_preserving_uninterpreted_port_bytes():
+    profile = 'ethernet-status'
+    request = codec.build_read_request(profile=profile, sequence=0x1234)
+    assert request.hex() == '16000103341200000100010000000000380630010000'
+    raw = bytes(range(38))
+    response = struct.pack('<HBBHHBBIII', 60, 1, 3, 0x1234, 0, 2, 0,
+                           1, 0x06380000, 304) + raw
+    decoded = codec.parse_read_response(response, request=request, profile=profile)
+    assert decoded['data_hex'] == raw.hex()
+    assert decoded['value_candidate']['bytes'] == list(raw)
+    assert decoded['value_candidate']['port_mode'] == 'unknown'
+    assert decoded['value_candidate']['member_offsets_verified'] is False
+    assert 'binding_source_native_object_sha256' not in decoded
+    assert profile not in codec.PROFILES
+
+
+def test_simulator_read_image_retains_all_four_words_per_double_without_swap():
+    profile = 'simulator-read-image'
+    request = codec.build_read_request(profile=profile, sequence=0x1234)
+    assert request.hex() == '1600010334120000010001000000c0124000c0010000'
+    raw_words = struct.unpack('>28H', struct.pack('>7d', .96, .9, .5, .88, 0, 0, 0))
+    raw = struct.pack('<28H', *raw_words)
+    response = struct.pack('<HBBHHBBIII', 78, 1, 3, 0x1234, 0, 2, 0,
+                           1, 0x004012C0, 448) + raw
+    decoded = codec.parse_read_response(response, request=request, profile=profile)
+    assert decoded['value_candidate']['words'] == list(raw_words)
+    assert decoded['value_candidate']['mapping_verified'] is False
+    assert profile not in codec.PROFILES
+
+
+@pytest.mark.parametrize('profile,payload', [
+    ('modbus-master-first', bytes(range(16))),
+    ('cur-error-first', struct.pack('<hhhii', 1, 6000, 1281, 0, 1)),
+    ('bess-client-diagnostics', bytes(range(64))),
+    ('bess-client-io', struct.pack('<172H', *range(172))),
+])
+def test_native_diagnostic_prefixes_keep_exact_raw_bytes_and_reject_truncation(profile, payload):
+    info = codec.profile_info(profile)
+    request = codec.build_read_request(profile=profile, sequence=0x1234)
+    response = struct.pack('<HBBHHBBIII', 22 + len(payload), 1, 3, 0x1234, 0, 2, 0,
+                           1, info['address_u32'], info['width_bits']) + payload
+    parsed = codec.parse_read_response(response, request=request, profile=profile)
+    assert parsed['ok'] and parsed['data_hex'] == payload.hex()
+    assert parsed['hardware_verified'] is False
+    for altered in (response[:-1], response + b'\0'):
+        with pytest.raises(codec.ProtocolError):
+            codec.parse_read_response(altered, request=request, profile=profile)
+
+
 def test_heartbeat_address_is_actual_bit_allocation_not_table_end_guess():
     info=codec.profile_info("heartbeat")
     assert info["address_u32"]==0x02100003 and info["width_bits"]==1

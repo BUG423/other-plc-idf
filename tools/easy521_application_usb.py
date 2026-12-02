@@ -13,6 +13,11 @@ power loss. Transfer ACK is not application activation/execution verification.
 Read/control preview never resolves output paths or reads local files. Manifest
 download preview reads only explicit local files; no preview loads libusb,
 enumerates devices, locks, generates random sequences or writes.
+
+All native APIs accept detach_kernel_driver=False. An explicit True permits the
+shared transport's scoped CDC control0 detach/restore, never a module unload.
+Restoration failure is host cleanup evidence and cannot erase a prior unknown
+PLC transaction outcome. Default previews and sessions retain their old scope.
 """
 
 from __future__ import annotations
@@ -53,9 +58,11 @@ class _Session:
     Constructor/enter are used only after explicit execute and local validation.
     """
 
-    def __init__(self, *, device, timeout_ms, deadline, report, writing=False, backend_factory=None):
+    def __init__(self, *, device, timeout_ms, deadline, report, writing=False, backend_factory=None,
+                 detach_kernel_driver=False):
         self.bus, self.address = native._location(device)
         self.timeout_ms, self.deadline, self.report, self.writing = timeout_ms, deadline, report, writing
+        self.detach_kernel_driver = detach_kernel_driver
         self.backend = (backend_factory or native.Libusb1Transport)()
         self.lib = self.backend.lib
         self.context, self.handle = C.c_void_p(), C.c_void_p()
@@ -109,10 +116,8 @@ class _Session:
             self.report["configuration_read_rc"] = rc
             if rc != 1 or config[0] != 2:
                 raise native.NativeUsbError("Active configuration2 is required; no setting is changed")
-            active = self.lib.libusb_kernel_driver_active(self.handle, self.interface)
-            self.report["kernel_driver_active_rc"] = active
-            if active != 0:
-                raise native.NativeUsbError("CDC data interface must be free; driver detach is never automatic")
+            native._prepare_kernel_driver(self.lib, self.handle, self.interface, self.report,
+                                          detach_kernel_driver=self.detach_kernel_driver)
             self.report["stage"] = "claim"
             rc = self.lib.libusb_claim_interface(self.handle, self.interface)
             self.report["claim_rc"] = rc
@@ -126,18 +131,20 @@ class _Session:
     def close(self):
         """Release owned host resources only; never send a PLC cleanup command."""
         if self.claimed:
-            self.report["release_rc"] = self.lib.libusb_release_interface(self.handle, self.interface)
+            self.report["release_rc"] = native._cleanup_call(self.report, "release", self.lib.libusb_release_interface,
+                                                               self.handle, self.interface)
             self.claimed = False
         if self.handle:
-            self.lib.libusb_close(self.handle)
+            native._restore_kernel_driver(self.lib, self.handle, self.report)
+            native._cleanup_call(self.report, "close", self.lib.libusb_close, self.handle)
             self.handle = C.c_void_p()
             self.report["close_called"] = True
         if self.devices:
-            self.lib.libusb_free_device_list(self.devices, 1)
+            native._cleanup_call(self.report, "free-device-list", self.lib.libusb_free_device_list, self.devices, 1)
             self.devices = C.POINTER(C.c_void_p)()
             self.report["device_list_freed"] = True
         if self.initialized:
-            self.lib.libusb_exit(self.context)
+            native._cleanup_call(self.report, "context-exit", self.lib.libusb_exit, self.context)
             self.initialized = False
             self.report["context_exited"] = True
 
@@ -239,17 +246,19 @@ def _report(action):
             "complete_application_verified": False, "requests": [], "diagnostics": []}
 
 
-def _parameters(timeout_ms, session_timeout_s, execute):
+def _parameters(timeout_ms, session_timeout_s, execute, detach_kernel_driver=False):
     if type(execute) is not bool or type(timeout_ms) is not int or not 1 <= timeout_ms <= 10000:
         raise ValueError("execute must be boolean and timeout_ms integer1..10000")
     if type(session_timeout_s) not in (int, float) or not math.isfinite(session_timeout_s) or not 0 < session_timeout_s <= 120:
         raise ValueError("session_timeout_s must be finite and in (0,120]")
+    if type(detach_kernel_driver) is not bool:
+        raise ValueError("detach_kernel_driver must be an explicit boolean")
 
 
 def upload_native(*, remote_name, credential, execute=False, linux_device=None,
                   output_path=None, timeout_ms=2500, session_timeout_s=30.0,
                   max_file_bytes=codec.MAX_APPLICATION_BYTES, lease_directory=None,
-                  backend_factory=None):
+                  backend_factory=None, detach_kernel_driver=False):
     """Read one known application file into a new private local file.
 
     Args: remote_name is a codec whitelist basename; credential is explicit8B;
@@ -264,7 +273,7 @@ def upload_native(*, remote_name, credential, execute=False, linux_device=None,
     """
     report = _report("upload-read")
     try:
-        _parameters(timeout_ms, session_timeout_s, execute)
+        _parameters(timeout_ms, session_timeout_s, execute, detach_kernel_driver)
         request = codec.build_file_open(remote_name=remote_name, credential=credential, sequence=0x1234)
         if type(max_file_bytes) is not int or not 1 <= max_file_bytes <= codec.MAX_APPLICATION_BYTES:
             raise ValueError("max_file_bytes must be an integer1..8MiB")
@@ -289,7 +298,8 @@ def upload_native(*, remote_name, credential, execute=False, linux_device=None,
             report["lease_token"] = lease.record["token"]
             report["device_access"] = True
             with _Session(device=linux_device, timeout_ms=timeout_ms, deadline=deadline,
-                          report=report, backend_factory=backend_factory) as session:
+                          report=report, backend_factory=backend_factory,
+                          detach_kernel_driver=detach_kernel_driver) as session:
                 opened = session.exchange(codec.build_file_open(
                     remote_name=remote_name, credential=credential, sequence=sequence))
                 size = opened["ack_u32"]
@@ -301,7 +311,8 @@ def upload_native(*, remote_name, credential, execute=False, linux_device=None,
                     reply = session.exchange(codec.build_file_read(block=block, sequence=sequence),
                                              expected_data_bytes=min(codec.READ_CHUNK_BYTES, size - offset))
                     data.extend(bytes.fromhex(reply["data_hex"]))
-            if report.get("release_rc") != 0 or report.get("close_called") is not True:
+            if (report.get("release_rc") != 0 or report.get("close_called") is not True
+                    or report.get("cleanup_errors")):
                 raise native.NativeUsbError("Host cleanup did not complete; backup is not accepted")
         if len(data) != size:
             raise ValueError("Accumulated file bytes differ from open response")
@@ -323,7 +334,8 @@ def upload_native(*, remote_name, credential, execute=False, linux_device=None,
 
 
 def set_gcm_native(*, state, execute=False, linux_device=None, timeout_ms=2500,
-                   session_timeout_s=10.0, lease_directory=None, backend_factory=None):
+                   session_timeout_s=10.0, lease_directory=None, backend_factory=None,
+                   detach_kernel_driver=False):
     """Explicit single CPU/application-state write; ACK is not independent readback.
 
     State0/1 is STOP/RUN; raw2/3 follows the vendor download pre/post sequence.
@@ -331,7 +343,7 @@ def set_gcm_native(*, state, execute=False, linux_device=None, timeout_ms=2500,
     """
     report = _report("set-gcm")
     try:
-        _parameters(timeout_ms, session_timeout_s, execute)
+        _parameters(timeout_ms, session_timeout_s, execute, detach_kernel_driver)
         request = codec.build_gcm_set(state=state, sequence=0x1234)
         report.update(request_preview_hex=request.hex(), requested_state=state)
         if not execute:
@@ -343,9 +355,11 @@ def set_gcm_native(*, state, execute=False, linux_device=None, timeout_ms=2500,
             report["device_access"] = True
             with _Session(device=linux_device, timeout_ms=timeout_ms,
                           deadline=time.monotonic() + session_timeout_s, report=report,
-                          writing=True, backend_factory=backend_factory) as session:
+                          writing=True, backend_factory=backend_factory,
+                          detach_kernel_driver=detach_kernel_driver) as session:
                 result = session.exchange(codec.build_gcm_set(state=state, sequence=secrets.randbits(16)))
-            if report.get("release_rc") != 0 or report.get("close_called") is not True:
+            if (report.get("release_rc") != 0 or report.get("close_called") is not True
+                    or report.get("cleanup_errors")):
                 raise native.NativeUsbError("Cleanup failed after control request; state outcome remains unknown")
         report.update(ok=True, status="control-acknowledged", stage="complete", ack_u32=result["ack_u32"],
                       ack_payload_present=result["ack_payload_present"], ack_format=result["ack_format"],
@@ -361,7 +375,7 @@ def set_gcm_native(*, state, execute=False, linux_device=None, timeout_ms=2500,
 
 def download_native(*, files, credential, source_sha256, build_sha256, execute=False,
                     linux_device=None, timeout_ms=2500, session_timeout_s=120.0,
-                    lease_directory=None, backend_factory=None):
+                    lease_directory=None, backend_factory=None, detach_kernel_driver=False):
     """Explicit destructive transfer of an ordered, externally reviewed file set.
 
     Args: files is1..19 records with exactly remote_name/data/sha256. Each data
@@ -378,7 +392,7 @@ def download_native(*, files, credential, source_sha256, build_sha256, execute=F
     """
     report = _report("download-files")
     try:
-        _parameters(timeout_ms, session_timeout_s, execute)
+        _parameters(timeout_ms, session_timeout_s, execute, detach_kernel_driver)
         for name, value in (("source_sha256", source_sha256), ("build_sha256", build_sha256)):
             if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
                 raise ValueError(f"{name} must be an explicit lowercase SHA256")
@@ -421,7 +435,8 @@ def download_native(*, files, credential, source_sha256, build_sha256, execute=F
             report["device_access"] = True
             with _Session(device=linux_device, timeout_ms=timeout_ms,
                           deadline=time.monotonic() + session_timeout_s, report=report,
-                          writing=True, backend_factory=backend_factory) as session:
+                          writing=True, backend_factory=backend_factory,
+                          detach_kernel_driver=detach_kernel_driver) as session:
                 session.exchange(codec.build_gcm_set(state=2, sequence=next_sequence()))
                 for name, data in frozen:
                     report["current_file"] = name
@@ -432,7 +447,8 @@ def download_native(*, files, credential, source_sha256, build_sha256, execute=F
                                          data=data[offset:offset + codec.WRITE_CHUNK_BYTES],
                                          sequence=next_sequence()))
                 session.exchange(codec.build_gcm_set(state=3, sequence=next_sequence()))
-            if report.get("release_rc") != 0 or report.get("close_called") is not True:
+            if (report.get("release_rc") != 0 or report.get("close_called") is not True
+                    or report.get("cleanup_errors")):
                 raise native.NativeUsbError("Cleanup failed after transfer; no application outcome claim")
         report.update(ok=True, status="transfer-acknowledged", stage="complete",
                       request_outcome="all_transfer_requests_acknowledged")
@@ -586,7 +602,7 @@ def _manifest_snapshot(path, *, linux_device, report):
 
 def download_manifest_native(*, manifest_path, credential, execute=False, linux_device=None,
                              timeout_ms=2500, session_timeout_s=120.0,
-                             lease_directory=None, backend_factory=None):
+                             lease_directory=None, backend_factory=None, detach_kernel_driver=False):
     """Snapshot a fixed18/live17 candidate, then call one explicit transaction.
 
     Preview reads only bounded local manifest/payload files. Execution passes
@@ -597,7 +613,7 @@ def download_manifest_native(*, manifest_path, credential, execute=False, linux_
     """
     report = _report("download-manifest")
     try:
-        _parameters(timeout_ms, session_timeout_s, execute)
+        _parameters(timeout_ms, session_timeout_s, execute, detach_kernel_driver)
         codec.build_file_open(remote_name="stprog.o", credential=credential, direction="write", file_bytes=1, sequence=0)
         if linux_device is not None or execute:
             native._location(linux_device)
@@ -613,7 +629,8 @@ def download_manifest_native(*, manifest_path, credential, execute=False, linux_
         result = download_native(files=files, credential=credential, source_sha256=source_sha256,
                                  build_sha256=build_sha256, execute=execute, linux_device=linux_device,
                                  timeout_ms=timeout_ms, session_timeout_s=session_timeout_s,
-                                 lease_directory=lease_directory, backend_factory=backend_factory)
+                                 lease_directory=lease_directory, backend_factory=backend_factory,
+                                 **({"detach_kernel_driver": True} if detach_kernel_driver else {}))
         report.update(result)
         report["action"] = "download-manifest"
     except (Exception, KeyboardInterrupt) as error:
@@ -635,7 +652,7 @@ def _wait_target(target, requested, *, reference=None):
 
 def set_gcm_and_wait_native(*, state, execute=False, linux_device=None, wait_timeout_s=None,
                             timeout_ms=2500, session_timeout_s=30.0,
-                            lease_directory=None, backend_factory=None):
+                            lease_directory=None, backend_factory=None, detach_kernel_driver=False):
     """Send RUN/STOP once, then explicitly wait for bounded independent reads.
 
     state is0 STOP or1 RUN; other GCM writers have no polling mode. Default
@@ -657,7 +674,7 @@ def set_gcm_and_wait_native(*, state, execute=False, linux_device=None, wait_tim
                   exclusive_wait_session=False, automatic_write_retries=0)
     writer_invoked = False
     try:
-        _parameters(timeout_ms, session_timeout_s, execute)
+        _parameters(timeout_ms, session_timeout_s, execute, detach_kernel_driver)
         if type(state) is not int or state not in (0, 1):
             raise ValueError("Explicit wait supports only STOP0 or RUN1")
         wait_timeout_s = (5.0 if state == 1 else 1.0) if wait_timeout_s is None else wait_timeout_s
@@ -686,7 +703,8 @@ def set_gcm_and_wait_native(*, state, execute=False, linux_device=None, wait_tim
         writer_invoked = True
         control = set_gcm_native(state=state, execute=True, linux_device=linux_device,
                                  timeout_ms=timeout_ms, session_timeout_s=session_timeout_s,
-                                 lease_directory=lease_directory, backend_factory=backend_factory)
+                                 lease_directory=lease_directory, backend_factory=backend_factory,
+                                 **({"detach_kernel_driver": True} if detach_kernel_driver else {}))
         report.update(control_result=control, control_started_monotonic_s=control_start,
                       control_started_unix_s=control_wall, control_finished_monotonic_s=time.monotonic(),
                       device_access=control.get("device_access"), plc_change_possible=control.get("plc_change_possible"),
@@ -725,7 +743,8 @@ def set_gcm_and_wait_native(*, state, execute=False, linux_device=None, wait_tim
             report["stage"] = "state-read"
             result = native.read_fixed(kind="runtime", profile="gcm-state", execute=True,
                                        device=linux_device, timeout_ms=read_timeout_ms,
-                                       lease_directory=lease_directory, backend_factory=backend_factory)
+                                       lease_directory=lease_directory, backend_factory=backend_factory,
+                                 **({"detach_kernel_driver": True} if detach_kernel_driver else {}))
             finished = time.monotonic()
             observation.update(result=result, finished_monotonic_s=finished,
                                finished_unix_s=time.time(), within_deadline=finished <= deadline)
@@ -776,7 +795,7 @@ def main(argv=None):
     for action in ("read", "run", "stop", "download"):
         command = actions.add_parser(action)
         command.add_argument("--execute", action="store_true")
-        command.add_argument("--linux-device")
+        command.add_argument("--linux-device", help="native BUS:ADDRESS; omitted/auto prepares USB automatically")
         command.add_argument("--timeout-ms", type=int, default=2500)
         command.add_argument("--session-timeout-s", type=float, default=120.0 if action == "download" else 30.0)
         if action in ("read", "download"):
@@ -791,25 +810,35 @@ def main(argv=None):
             command.add_argument("--wait-timeout-s", type=float)
     args = parser.parse_args(argv)
     try:
-        common = {"execute": args.execute, "linux_device": args.linux_device,
-                  "timeout_ms": args.timeout_ms, "session_timeout_s": args.session_timeout_s}
-        if args.action in ("run", "stop"):
-            # Report26's H530 SetGCM mapping: raw0 STOP, raw1 RUN. ACK is not a
-            # CPU-state readback; no automatic monitoring transaction follows.
-            if args.wait_timeout_s is not None and not args.wait_state:
-                raise ValueError("--wait-timeout-s requires explicit --wait-state")
-            if args.wait_state:
-                report = set_gcm_and_wait_native(state=1 if args.action == "run" else 0,
-                                                wait_timeout_s=args.wait_timeout_s, **common)
-            else:
-                report = set_gcm_native(state=1 if args.action == "run" else 0, **common)
-        else:
-            credential = bytes.fromhex(args.credential_hex)
+        if args.execute and args.action == 'read':
+            if args.output_path is None:
+                raise ValueError('Execution requires an explicit new private output_path')
+            output = Path(args.output_path)
+            if output.exists() or output.is_symlink() or not output.parent.is_dir():
+                raise ValueError('Output parent must exist and output must be a new nonsymlink path')
+        credential = bytes.fromhex(args.credential_hex) if args.action in ('read', 'download') else None
+
+        def operation(**options):
+            # Automatic preparation follows this same API's local preview,
+            # so malformed candidates/credentials do not touch host ownership.
+            common = {"timeout_ms": args.timeout_ms, "session_timeout_s": args.session_timeout_s,
+                      **options}
+            if args.action in ("run", "stop"):
+                # ACK and explicit --wait-state remain separate evidence.
+                if args.wait_timeout_s is not None and not args.wait_state:
+                    raise ValueError("--wait-timeout-s requires explicit --wait-state")
+                if args.wait_state:
+                    return set_gcm_and_wait_native(state=1 if args.action == "run" else 0,
+                                                  wait_timeout_s=args.wait_timeout_s, **common)
+                return set_gcm_native(state=1 if args.action == "run" else 0, **common)
             if args.action == "download":
-                report = download_manifest_native(manifest_path=args.manifest, credential=credential, **common)
+                return download_manifest_native(manifest_path=args.manifest, credential=credential, **common)
             else:
-                report = upload_native(remote_name=args.remote_name, credential=credential,
-                                       output_path=args.output_path, **common)
+                return upload_native(remote_name=args.remote_name, credential=credential,
+                                     output_path=args.output_path, **common)
+
+        from plc_idf.usb_automation import automatic_native_operation
+        report = automatic_native_operation(operation, execute=args.execute, linux_device=args.linux_device)
         code = 130 if report["status"] == "interrupted" else 0 if report["ok"] else 1
     except ValueError as error:
         report = {**_report(args.action), "diagnostics": [{"code": "E_ARGUMENTS", "message": str(error)}]}

@@ -20,11 +20,11 @@ flowchart LR
     CLI --> VENDOR["🪟 Easy521 兼容后端<br/>已有 Windows AutoShop 工程"]
     AI --> DATA["🔌 Modbus TCP 工具<br/>D 区读写与读回"]
     AI --> USB["🔎 独立 USB 只读查询<br/>Linux 状态、时钟与应用文件已实测"]
-    AI --> OBJECT["🧩 Linux 原生候选<br/>受限 ST → ARM → 绑定 → 18 文件"]
+    AI --> OBJECT["🧩 WSL 原生 BESS<br/>完整 ST → ARM → 绑定 → 18 文件"]
     VENDOR --> PLC["🎛️ Easy521<br/>应用下装已有实测"]
     USB --> PLC
-    OBJECT -.->|"下装读回通过 · RUN故障待恢复"| PLC
-    DATA -.->|"真机数据控制待验收"| PLC
+    OBJECT -->|"USB 下装 · 17 文件独立核对"| PLC
+    DATA -->|"合成测量 · 真实 PLC 策略结果"| PLC
     OPEN --> REPORT["📋 编译记录与逐扫描断言"]
     PLC -.->|"设备数据与人工观察"| FEEDBACK["📝 反馈与下一轮需求"]
     REPORT --> AI
@@ -35,7 +35,9 @@ flowchart LR
     style PLC fill:#fff7ed,stroke:#f97316,color:#7c2d12
 ```
 
-Linux 本地后端已能真实编译、执行与验收 ST。Easy521 此前完成 Windows 厂商工具下装与 Y0 灯实验；本轮原生 Linux 下装的 17 个执行/配置文件均已独立读回一致，STOP 也取得状态读回。随后新应用 RUN 测试失败，用户报告 ERR 红灯，断电重接后通信查询仍超时，原程序恢复尚未完成，见[真机故障记录](docs/research/firmware/39-native-download-fault-2026-10-19.md)。完整原生运行闭环仍在开发。
+Linux 本地后端已能真实编译、执行与验收 ST。2026-12-01 的 Easy521 BESS profile 进一步完成 **WSL 原生完整应用构建、USB 下装、独立文件读回，以及真实 PLC 的以太网策略闭环**，见[真机验收报告](docs/management/BESS_NATIVE_HARDWARE_2026-12-01.md)。此前 [2026-10-19 RUN 故障](docs/research/firmware/39-native-download-fault-2026-10-19.md)与本轮早期失败原貌保留。
+
+本次电脑生成测量，PLC 执行控制器，39 个输入帧全部通过；30 步电脑模型的线路负载率从 1.1 降至 0.95000058。本轮验收结束时设备 RUN、邮箱禁用、P/Q 指令为 0。新应用使用 D100–D118 输入与 D200–D211 输出，旧 D0–D18 monitor 配置不适用。结果限定本设备与此模板 profile；真实仿真机、物理 I/O、永久身份和硬实时另验。源码、协议和数据统一从 [BESS 入口](projects/bess_supervisor/README.md)进入。
 
 ---
 
@@ -44,10 +46,12 @@ Linux 本地后端已能真实编译、执行与验收 ST。Easy521 此前完成
 | 能力 | 实现与范围 |
 | :--- | :--- |
 | 🤖 **AI 编程与需求验收** | AI 直接修改 ST 和场景文件；`verify` 执行真实编译与逐扫描 expected/actual 断言，支持电机逻辑和 REAL 滞回示例。 |
+| 🔋 **BESS PLC 工程入口** | REAL32 控制器、帧序号/超时邮箱已在本台 Easy521 通过 39 帧策略验收；`plcidf bess` 支持 PC 合成测量预览/注入与输出采集。 |
+| 🔎 **模型来源与时序核对** | `plcidf model inspect` 无需 MATLAB，只读提取 SLX 函数、结构和来源；`plcidf bess timing-check` 离线核对测量/扫描周期与计数。静态提取不替代模型运行或现场实时验收。 |
 | 🐧 **Linux 原生运行** | 固定 MatIEC 工具链，提供工程创建、构建、部署、本地运行、监测与停止；物理 I/O 和工业实时性另行验收。 |
 | 🎛️ **Easy521 工程兼容** | WSL 调用已安装 AutoShop，支持已有工程 MAIN 同步、真实编译、下载与证据记录；当前保留 Windows 依赖。 |
-| 🧩 **原生编译与应用候选** | 真实 MatIEC 条件 ST→C→ARM、两级链接、同工程 GVT/CSV 绑定，保留旧单句 LLVM 后端；可组合固定配置或继承本机读回配置。原生执行另验。 |
-| 🔌 **数据控制与监测** | 原生 Linux 已实测状态/时钟、应用下装后逐文件读回与 STOP；新应用 RUN 失败待恢复。新增固定故障查询及显式状态等待，软件验证与设备结果分列；D 区业务地址须先绑定。 |
+| 🧩 **原生应用构建** | BESS 新 profile 完成 MatIEC→ARM、既有分配/运行库 bundle 复用、18 文件下装与真机执行；其他机型、模板和任意 ST 工程仍分别验收。 |
+| 🔌 **数据控制与监测** | 本次 17 个应用/配置文件独立核对相同；显式 STOP/RUN 与状态读回一致，真实以太网收到 PLC 发布序号及策略输出。 |
 | 📝 **现场反馈** | 人工记录、仪器记录校验及多轮摘要；关联需求/程序/目标，核对日期与附件哈希，未知项保留。 |
 | 📋 **可追溯记录** | 源码、构建产物、部署候选与验证结果分开记录；超时或无法核验时返回失败或 unknown，不自动重放设备写操作。 |
 
@@ -84,7 +88,40 @@ plcidf verify /tmp/ai_motor --json
 
 验收结果默认保存在工程 `.plcidf/verification.json`。这里运行的是本机软件逻辑，无需额外实物；完整步骤见 [AI 编程说明](docs/AI_PROGRAMMING.md)。
 
-### 3. 独立查询 Easy521 USB 原始数据
+### 3. 核对 BESS 控制器与数据
+
+完成前文固定 MatIEC 安装后，在仓库根目录验证真实 ST 控制器和邮箱工程，再预览一帧 PC 合成测量：
+
+```bash
+plcidf verify examples/open_linux/bess_supervisor --json
+plcidf verify examples/open_linux/bess_supervisor/mailbox --json
+plcidf bess exercise \
+  --endpoint-config projects/bess_supervisor/config/bench.loopback.example.toml \
+  --values 1 -1.2 .2 1.1 .6 0 0 --sequence 1 --enable
+```
+
+`verify` 实际编译执行本地 ST，预览不连接设备。本台 Easy521 已完成独立的[真实 USB/以太网验收](docs/management/BESS_NATIVE_HARDWARE_2026-12-01.md)；算法镜像检查和源码见 [BESS 项目入口](projects/bess_supervisor/README.md)。新运行数据统一归 `.plcidf/bess_supervisor/<UTC-run-id>/`，历史证据保留原址，详见 [数据规范](projects/bess_supervisor/DATA_LAYOUT.md)。
+
+正式设备的工程单位、基准和方向可用 [`plcidf bess prepare`](projects/bess_supervisor/COMMISSIONING.md) 离线换算并保存输入帧预览。已有应用的 P/Q、模式与序号可通过 [`plcidf bess observe`](projects/bess_supervisor/MAILBOX_PROTOCOL.md#只读观测) 只读采集，无需注入测量。先预览读取计划：
+
+```bash
+plcidf bess observe \
+  --endpoint-config projects/bess_supervisor/config/bench.loopback.example.toml \
+  --samples 3 --interval 0.02 --preview
+```
+
+新增 SLX 可直接做离线来源检查，无需安装 MATLAB：
+
+```bash
+plcidf model inspect data/ieee33_bess_adaptiveys_R2022b.slx --json
+plcidf bess timing-check \
+  --task-ms 5 --measurement-ms 20 \
+  --window-scans 10 --dwell-scans 10 --recover-scans 10 --timeout-scans 20
+```
+
+这里的周期仅演示既有配置。源码导出、审查结果与 PLC 设计见 [SLX 使用说明](docs/usage/SLX_INSPECTION.md)和[本轮交付报告](docs/management/SLX_PLC_DELIVERY_2026-12-02.md)；上述命令不运行电路或访问设备。
+
+### 4. 独立查询 Easy521 USB 原始数据
 
 ```bash
 python tools/read_easy521_usb_runtime.py --profile gcm-state
@@ -103,7 +140,7 @@ python tools/read_easy521_usb_memory.py --profile m8013 --execute --busid 7-2
 python tools/read_easy521_usb_runtime.py --transport linux-native --profile gcm-state
 ```
 
-实际读取另需将 USB 附加到 Linux、核对 Linux `BUS:ADDRESS`、节点权限与接口占用，并显式执行；默认不切换归属、解绑驱动或回退 Windows。实际控制接口0/数据接口1及本轮host准备见[原生真机记录](docs/research/firmware/25-native-linux-device-reads-2026-10-19.md)，[24号](docs/research/firmware/24-linux-native-usb-2026-10-19.md)保留初稿与前置实验。
+原生实际命令省略 `--linux-device` 即使用[自动 USB 准备](docs/usage/USB_AUTOMATION.md)：先校验本地参数，再按需附加、核对用户权限，并在实际会话中释放/恢复 CDC 驱动。首次 Windows 策略安装会自动触发正常 UAC；日常无需手动输入 PowerShell 命令，默认预览仍零设备访问。本轮真实只读查询和驱动恢复见[2026-12-02 验收](docs/management/USB_AUTOMATION_2026-12-02.md)。显式 `BUS:ADDRESS` 保留低层方式，不隐式准备主机。早期控制接口0/数据接口1记录见[25号](docs/research/firmware/25-native-linux-device-reads-2026-10-19.md)，[24号](docs/research/firmware/24-linux-native-usb-2026-10-19.md)保留初稿与前置实验。
 
 应用文件读取同样默认零设备访问预览，凭据必须显式提供；下面的全零编码只在本台设备的读取实验中被接受：
 
@@ -118,7 +155,7 @@ python tools/easy521_application_usb.py \
 
 `run/stop --wait-state` 可显式增加有界独立状态查询，写指令只发一次；未加此参数时仅报告 ACK。见[状态等待](docs/research/firmware/42-explicit-state-wait-2026-10-19.md)。[外部变量对齐修正](docs/research/firmware/40-unaligned-external-memory-2026-10-19.md)与[三 BOOL I/O 编译探针](docs/research/firmware/37-matiec-io-probe-2026-10-19.md)仍是待真机验收的候选，不能用于声称故障已修复。
 
-### 4. 读取或预览 Modbus 数据操作
+### 5. 读取或预览 Modbus 数据操作
 
 确认真实 PLC IP 和寄存器用途后，在仓库内运行：
 
@@ -150,8 +187,29 @@ python -m pytest tools/tests -q
 
 ## 🗂️ 工程与文档导航
 
+根目录保留包配置、许可、协作规范与现用 Python 参考入口；模型、教程和历史报告按用途归位：
+
+```text
+src/plc_idf/                      CLI 与后端
+tools/                           独立工具
+examples/                        可运行示例
+plc/                             ST 源码与厂商工程
+projects/bess_supervisor/         BESS 配置、索引与 models/ 原模型
+data/                            新提供的原始模型与来源说明
+docs/usage/                      使用说明与 AutoShop 入门教程
+docs/reports/                    项目汇报与 legacy/ 旧报告
+docs/management/                 任务、验收与目录迁移记录
+```
+
 | 入口 | 内容 |
 | :--- | :--- |
+| [2026-12-02 重装前交付与 AI 接手](docs/management/REINSTALL_HANDOFF_2026-12-02.md) | 今日完整成果、最后设备快照、反馈缺口、软件核验和 Git 之外必须保留的证据 |
+| [项目阶段建设报告](docs/reports/PLC_IDF_PROJECT_REPORT_2026-12-01.md) / [我来在线报告](https://www.wolai.com/cgeUxDcySHoEkucAdqeBgY) | 面向项目汇报的定位、方案、阶段成果、当前问题与后续安排 |
+| [BESS 统一入口](projects/bess_supervisor/README.md) / [本轮需求](docs/requirements/BESS_PLC_REFACTOR_2026-12-01.md) / [任务分工](docs/management/BESS_PLC_TASKS_2026-12-01.md) | Python → PLC、WSL 原生构建烧录、PC 合成测量与网口反馈验收、资产和数据索引 |
+| [SLX 本轮交付](docs/management/SLX_PLC_DELIVERY_2026-12-02.md) / [策略来源](docs/reports/SLX_CONTROL_AUDIT_2026-12-02.md) / [PLC 设计与时序](docs/architecture/BESS_PLC_DESIGN_2026-12-02.md) | 新旧模型、Python 与 ST 对照；控制职责、算法问题及实时边界 |
+| [控制策略技术框图与路线](docs/architecture/BESS_CONTROL_TECHNICAL_OVERVIEW_2026-12-02.md) / [四页图件 PDF](docs/architecture/assets/bess-control-2026-12-02/bess-control-technical-diagrams.pdf) | 模型全景、7 路业务输入/2 路功率指令、策略流程、PLC 部署路线；PNG / SVG 可单独使用 |
+| [原模型与逻辑图](projects/bess_supervisor/models/README.md) / [AutoShop 入门教程](docs/usage/AutoShop_Easy521入门教程.md) / [旧报告](docs/reports/legacy/README.md) | 原始资料保留文件名与内容；旧教程和报告按原观察日期解读 |
+| [目录整理记录](docs/management/REPOSITORY_LAYOUT_2026-12-02.md) | 四份根目录资料的新旧位置、SHA-256 与历史链接说明 |
 | [AI 编程](docs/AI_PROGRAMMING.md) / [人工反馈](docs/FEEDBACK_CAPTURE.md) | 需求、ST、场景、人工/仪器记录与多轮汇总的实际用法 |
 | [Easy521 闭环需求](docs/requirements/EASY521_AI_LOOP_2026-10-19.md) / [任务分工](docs/management/EASY521_AI_TASKS_2026-10-19.md) | Linux 原生目标、人工观察记录、代码注释标准和本轮分派 |
 | [Easy521 操作说明](docs/EASY521_CLI.md) | 真实构建/下装记录、命令、当前限制与诊断 |

@@ -5,3 +5,5 @@ pyserial==3.5
 build>=1.2,<2
 # 仓库反馈工具的 JSON Schema 校验依赖；不增加 PLC 运行时主包依赖。
 jsonschema>=4.18,<5
+# BESS 的独立 binary32 数值基准，仅用于离线验收，不进入 PLC 运行时。
+numpy>=2,<3

@@ -24,6 +24,7 @@ include = ["plc_idf*"]
 exclude = ["plc_idf.tests*"]
 
 [tool.pytest.ini_options]
+cache_dir = ".plcidf/cache/pytest"
 # 默认只跑本包测试；wsl-tools 65 项回归用 `pytest wsl-tools/tests` 单独跑
 testpaths = ["src/plc_idf/tests"]
 addopts = "-q"

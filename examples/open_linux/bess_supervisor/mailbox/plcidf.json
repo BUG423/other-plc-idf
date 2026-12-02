@@ -1,0 +1,60 @@
+{
+  "schema_version": 2,
+  "name": "bess_mailbox",
+  "profile_id": "open-linux",
+  "compile_target": {
+    "dialect": "MatIEC IEC ST subset",
+    "compiler_backend": "matiec-gcc"
+  },
+  "source": "main.st",
+  "toolchain": {
+    "matiec_commit": "3a41303bcb4e50403417bc39c63f88981d7d961e"
+  },
+  "task": {
+    "program": "MAIN",
+    "configuration": "Config0",
+    "resource": "Res0",
+    "name": "scan",
+    "instance": "instance0",
+    "cycle_ms": 5
+  },
+  "io": {
+    "provider": "memory-only",
+    "bindings": {}
+  },
+  "observables": {
+    "OUTPUT_PUBLISH_BEGIN": "DINT",
+    "CONSUMED_SEQ": "DINT",
+    "OUTPUT_FLAGS": "INT",
+    "PCMD": "REAL",
+    "QCMD": "REAL",
+    "MODE": "INT",
+    "OUTPUT_PUBLISH_END": "DINT",
+    "AGE_SCANS": "INT"
+  },
+  "signals": {
+    "inputs": {
+      "INPUT_SEQ_BEGIN": "DINT",
+      "INPUT_FLAGS": "INT",
+      "VPU": "REAL",
+      "PLINE": "REAL",
+      "QLINE": "REAL",
+      "LOADING": "REAL",
+      "SOC": "REAL",
+      "PESS": "REAL",
+      "QESS": "REAL",
+      "INPUT_SEQ_END": "DINT",
+      "TIMEOUT_SCANS": "INT"
+    },
+    "outputs": {
+      "OUTPUT_PUBLISH_BEGIN": "DINT",
+      "CONSUMED_SEQ": "DINT",
+      "OUTPUT_FLAGS": "INT",
+      "PCMD": "REAL",
+      "QCMD": "REAL",
+      "MODE": "INT",
+      "OUTPUT_PUBLISH_END": "DINT",
+      "AGE_SCANS": "INT"
+    }
+  }
+}

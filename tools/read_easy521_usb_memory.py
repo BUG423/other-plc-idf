@@ -136,7 +136,8 @@ def _validate_transport(record: dict, request: bytes, profile: str) -> dict:
 def read_memory(*, execute: bool = False, busid: str | None = None, profile: str = "revision",
                  runner=None, lease_directory: str | Path | None = None,
                  transport: str = "windows", linux_device: str | None = None,
-                 timeout_ms: int = 2500, native_backend_factory=None) -> dict:
+                 timeout_ms: int = 2500, native_backend_factory=None,
+                 detach_kernel_driver: bool = False) -> dict:
     """Return one structured preview/observation/failure; never retry a request.
 
     Args:
@@ -148,6 +149,8 @@ def read_memory(*, execute: bool = False, busid: str | None = None, profile: str
         linux_device: Native Linux BUS:ADDRESS, distinct from Windows BUSID.
         timeout_ms: Native send/shared receive budget in ms, integer 1..10000.
         native_backend_factory: Offline-test injection; never used for preview.
+        detach_kernel_driver: Explicit native-session CDC release/restore;
+            False preserves the low-level no-driver-takeover contract.
         runner: subprocess.run-shaped Windows test injection used by run_command.
         lease_directory: Optional cooperating-process lock directory for tests.
     Returns:
@@ -160,6 +163,10 @@ def read_memory(*, execute: bool = False, busid: str | None = None, profile: str
         The helper claims/releases interface 0 and makes one bulk READ request;
         it does not alter active configuration or close AutoShop.
     """
+    if type(detach_kernel_driver) is not bool:
+        return {"schema": SCHEMA, "ok": False, "status": "failed", "stage": "arguments",
+                "device_access": False, "diagnostics": [{"code": "E_ARGUMENTS", "message":
+                "detach_kernel_driver must be an explicit boolean"}]}
     if transport == "linux-native":
         if busid is not None:
             return {"schema": SCHEMA, "ok": False, "status": "failed", "stage": "arguments",
@@ -175,8 +182,9 @@ def read_memory(*, execute: bool = False, busid: str | None = None, profile: str
         return native.read_fixed(kind="memory", profile=profile, execute=execute,
                                  device=linux_device, timeout_ms=timeout_ms,
                                  lease_directory=lease_directory,
-                                 backend_factory=native_backend_factory)
-    if transport != "windows" or linux_device is not None or timeout_ms != 2500:
+                                 backend_factory=native_backend_factory,
+                                 **({'detach_kernel_driver': True} if detach_kernel_driver else {}))
+    if transport != "windows" or linux_device is not None or timeout_ms != 2500 or detach_kernel_driver:
         return {"schema": SCHEMA, "ok": False, "status": "failed", "stage": "arguments",
                 "device_access": False, "diagnostics": [{"code": "E_ARGUMENTS", "message":
                 "Choose windows or linux-native; --linux-device/--timeout-ms are native-only"}]}
@@ -292,16 +300,22 @@ def main(argv=None) -> int:
     parser.add_argument("--busid", help="explicit Windows USB location required for Windows execution")
     parser.add_argument("--transport", choices=("windows", "linux-native"), default="windows",
                         help="Windows driver bridge (default) or direct Linux libusb-1.0")
-    parser.add_argument("--linux-device", help="explicit Linux BUS:ADDRESS, e.g. 001:004; native transport only")
+    parser.add_argument("--linux-device", help="native BUS:ADDRESS; omit or use auto for automatic host preparation")
     parser.add_argument("--timeout-ms", type=int, default=2500,
                         help="native send/shared receive timeout in milliseconds, 1..10000")
-    parser.add_argument("--profile", choices=tuple(PROFILES), default="revision",
+    parser.add_argument("--profile", choices=tuple(codec.NATIVE_PROFILES), default="revision",
                         help="fixed existing variable profile (default: revision marker)")
     try:
         args = parser.parse_args(argv)
-        report = read_memory(execute=args.execute, busid=args.busid, profile=args.profile,
-                              transport=args.transport, linux_device=args.linux_device,
-                              timeout_ms=args.timeout_ms)
+        def operation(**options):
+            return read_memory(busid=args.busid, profile=args.profile,
+                               transport=args.transport, timeout_ms=args.timeout_ms, **options)
+        if args.transport == 'linux-native':
+            from plc_idf.usb_automation import automatic_native_operation
+            report = automatic_native_operation(operation, execute=args.execute,
+                                                linux_device=args.linux_device)
+        else:
+            report = operation(execute=args.execute, linux_device=args.linux_device)
         code = 0 if report["ok"] else 1
     except ValueError as error:
         report = {"schema": SCHEMA, "ok": False, "status": "failed", "stage": "arguments",

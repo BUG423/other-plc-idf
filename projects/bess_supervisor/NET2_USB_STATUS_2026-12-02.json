@@ -1,0 +1,214 @@
+{
+  "schema": "plcidf.net2-usb-integration-status.v1",
+  "observed_utc": "2026-12-02T06:28:50.672008+00:00",
+  "status": "incomplete-plc-network-binding",
+  "goal_completed": false,
+  "requirements": {
+    "controller_role": "PLC independently reads, executes original ST control and writes results",
+    "net1": "retired by user; no further NET1 monitoring",
+    "net2": {
+      "protocol": "Modbus TCP client",
+      "server_ipv4": "192.168.5.13",
+      "port": 502,
+      "unit": 1,
+      "wire": "IEEE754 binary64, bytes and register order big-endian",
+      "read": {
+        "function": 3,
+        "address": 0,
+        "count": 28
+      },
+      "write": [
+        {
+          "function": 16,
+          "address": 28,
+          "count": 4,
+          "signal": "Pcmd"
+        },
+        {
+          "function": 16,
+          "address": 32,
+          "count": 4,
+          "signal": "Qcmd"
+        }
+      ]
+    },
+    "usb": "programming and read-only monitoring; serialize ownership before download",
+    "pc_control_policy": false,
+    "pc_data_forwarding_in_final_architecture": false,
+    "matlab_installation_allowed": false,
+    "windows_vendor_compiler_required_for_existing_native_pipeline": false
+  },
+  "current_device": {
+    "vidpid": "0471:a531",
+    "usb_location_observed": "001:005",
+    "cpu_permanent_identity": null,
+    "firmware_version_read_this_run": null,
+    "resident_stprog_sha256": "75dfdc01583adc52d3f58fd99daea9579117f2d04d4aad5ec60d96c19943d7aa",
+    "resident_image_evidence": {
+      "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/current-application-read.json",
+      "sha256": "b1048bee814f5ec122c64afea589775f1d3daaa946102b993178b73daa10ce9c"
+    },
+    "current_application_role": "existing passive mailbox BESS strategy; autonomous network client absent",
+    "latest_gcm": {
+      "raw": 1,
+      "static_interpretation": {
+        "value": "RUN",
+        "basis": "vendor GetGCMState static mapping; report 18",
+        "device_calibrated": false
+      },
+      "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/usb-runtime-after-monitor.json",
+      "sha256": "a5c638e88f9c12edfba0b1d4a41729b21fb863c87b691173d700bdec2d977c29"
+    }
+  },
+  "usb_monitor": {
+    "tool": "tools/observe_bess_usb.py",
+    "profile": "bess-output-mailbox",
+    "opaque_encoded_operand": "0x00400c80",
+    "width_bits": 192,
+    "words": "D200..D211, little-endian uint16 in USB payload; high word first within DINT/REAL32 pairs",
+    "observed_valid_frames": 220,
+    "observations": [
+      {
+        "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/usb-monitor-20-frames.json",
+        "sha256": "f71e4db7fc9cb005e7bf141ba8ae6b52c9901d33bd78ccbfe5ffe65f35391032",
+        "ok": true,
+        "valid_frames": 20,
+        "invalid_frames": 0,
+        "elapsed_ms": 4821.423024000978,
+        "first": {
+          "publish_sequence": 918013,
+          "consumed_input_sequence": 1000001,
+          "ready": true,
+          "output_valid": false,
+          "Pcmd": 0.0,
+          "Qcmd": 0.0,
+          "mode": 0
+        },
+        "last": {
+          "publish_sequence": 918874,
+          "consumed_input_sequence": 1000001,
+          "ready": true,
+          "output_valid": false,
+          "Pcmd": 0.0,
+          "Qcmd": 0.0,
+          "mode": 0
+        },
+        "all_driver_restore_rc_zero": true
+      },
+      {
+        "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/usb-monitor-continuation-200.json",
+        "sha256": "969d33d5a5d13cc1a8b5cf7a2c35f649a578288e290d1a7d262c70383d226232",
+        "ok": true,
+        "valid_frames": 200,
+        "invalid_frames": 0,
+        "elapsed_ms": 48651.55817299819,
+        "first": {
+          "publish_sequence": 935111,
+          "consumed_input_sequence": 1000001,
+          "ready": true,
+          "output_valid": false,
+          "Pcmd": 0.0,
+          "Qcmd": 0.0,
+          "mode": 0
+        },
+        "last": {
+          "publish_sequence": 944178,
+          "consumed_input_sequence": 1000001,
+          "ready": true,
+          "output_valid": false,
+          "Pcmd": 0.0,
+          "Qcmd": 0.0,
+          "mode": 0
+        },
+        "all_driver_restore_rc_zero": true
+      }
+    ],
+    "scope": "bounded consecutive reads, not a background daemon or NET2 client diagnostic validation",
+    "default_preview": true,
+    "transport_failure": "stop at first failure, no replay",
+    "download_coordination": "orchestrator stops foreground monitor and waits for USB release before download, then starts new observation; no automatic programming manager implemented"
+  },
+  "new_protocol_engine": {
+    "files": [
+      {
+        "path": "tools/bess_native_modbus_client.c",
+        "sha256": "ecdcddf8cb45176afbcaff6e1fc34c93d8b45a97560c456775a4505de260a247"
+      },
+      {
+        "path": "tools/bess_native_modbus_client.h",
+        "sha256": "fe9569417b9b1f769c37ce7262579d7dea2d5d19116791b53b4cdaaa6166ca50"
+      }
+    ],
+    "actual_arm_object": {
+      "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/bess_native_modbus_client.o",
+      "sha256": "7670519990af43d58c13213949e6d105602fc18fb9ea8ef5b73da09e36995174"
+    },
+    "arm_undefined_symbols": [],
+    "complete_application": false,
+    "deployed": false,
+    "verified_plc_transport_hal": null,
+    "st_task_integration": false,
+    "original_python_gui_reschedule_ms": 20,
+    "plc_cycle_and_worst_case_latency": "not measured for an autonomous client",
+    "source_measurement_timestamp": "not supplied in original 28-register protocol; unknown",
+    "write_outcome_handling": "unresolved ACK locks unknown; P-only confirmation locks partial; no control replay"
+  },
+  "validation": {
+    "targeted_tests_passed": 339,
+    "engine_tests": {
+      "host_c_ubsan": 35,
+      "arm_freestanding_compile": 1
+    },
+    "usb_observer_offline_tests": 29,
+    "independent_review": "protocol deadline fix, unknown/partial locks, ARM dependencies and observer bounds reviewed",
+    "new_application_downloads": 0,
+    "cpu_run_stop_writes": 0,
+    "system_firmware_replacements": 0,
+    "plc_or_simulator_control_writes_after_net1_retirement": 0
+  },
+  "earlier_temporary_bridge": {
+    "final_architecture": false,
+    "already_ended": true,
+    "one_frame": {
+      "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/one-real-frame-result.json",
+      "sha256": "98cf6b589ff878b47d7cb90fa77ca651afa40292e1246ce8c57b29cbc48b4e53"
+    },
+    "result": {
+      "Pcmd": 0,
+      "Qcmd": 0,
+      "mode": 0
+    },
+    "scope": "PC temporarily forwarded actual simulator data to resident PLC and wrote the result; this does not prove PLC autonomous NET2 execution or physical response"
+  },
+  "remaining_requirements": [
+    "verified Easy521 network HAL or a nonempty master-config plus generated modbus.foid pair",
+    "bind original ST task and bounded protocol work to real target state allocation and scheduling",
+    "read actual NET2/shared-port IP/mask/mode and configure confirmed connectivity if necessary",
+    "build complete source-bound application, strict preview, one USB download, independent application readback and controlled RUN verification",
+    "observe real PLC-originated read/compute/write cycles through USB diagnostics"
+  ],
+  "minimal_missing_reference": [
+    "MB_Client or TCP_Connect source plus its Easy521 ARM caller object",
+    "or nonempty TcpModbusConfig.cfg paired with generated modbus.foid from a compatible Easy521 project"
+  ],
+  "research": [
+    {
+      "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/abi-research/abi-findings-20261202.json",
+      "sha256": "9d12977c9099e767adfa607852b204909909866c0915633e23e8a9959d009165"
+    },
+    {
+      "path": ".plcidf/bess_supervisor/20261202T053854Z-net2-live-integration/abi-research/slxabi-findings-2026-12-02.json",
+      "sha256": "1cae357785c470ea6e90c195be56d5905869122b1c7d6906dfc09933396e5cf8"
+    }
+  ],
+  "preserved_sources": [
+    {
+      "path": "modbus_realtime.py",
+      "sha256": "49fba9353edacf488d69c92f8b54ac89e0558f035e833cfa7d9f427a3179693c"
+    },
+    {
+      "path": "plc/easy521/FB_BESS_AdaptiveSupervisor_Easy521_body.st",
+      "sha256": "ff30aaec211fd1cdc43b3c499176542d918f75c554e5ab5b9bac0722e72dcdab"
+    }
+  ]
+}

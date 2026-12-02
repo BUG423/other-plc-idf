@@ -96,6 +96,45 @@ def upload(tmp_path, fake=None, **kwargs):
                              backend_factory=lambda: app.native.Libusb1Transport(library=fake), **kwargs)
 
 
+class ScopedFileUsb(FileUsb, base.ScopedDriverUsb):
+    """Apply application exchanges to the fake CDC control-driver lifecycle."""
+
+
+def test_application_read_scope_restores_control_before_accepting_local_backup(tmp_path):
+    fake = ScopedFileUsb()
+    result = upload(tmp_path, fake, detach_kernel_driver=True)
+    assert result["ok"] and fake.driver_active == {0: 1, 1: 1}
+    assert result["kernel_driver_detach_rc"] == result["kernel_driver_reattach_rc"] == 0
+    assert fake.names.index("release_interface") < fake.names.index("attach_kernel_driver") < fake.names.index("close")
+    assert (tmp_path / "backup.o").read_bytes() == b"abc"
+
+
+@pytest.mark.parametrize("options", [{"control_active": 0, "data_active": 1},
+                                     {"stuck_data": True}, {"detach_rc": -6}])
+def test_application_scope_refuses_unverified_or_unreleased_binding(tmp_path, options):
+    fake = ScopedFileUsb(**options)
+    result = upload(tmp_path, fake, detach_kernel_driver=True)
+    assert not result["ok"] and not fake.sent and not (tmp_path / "backup.o").exists()
+
+
+def test_application_write_unknown_is_preserved_if_driver_restore_also_fails(tmp_path):
+    fake = ScopedFileUsb(out_status=-7, reattach_raises=True)
+    result = app.set_gcm_native(state=0, execute=True, linux_device="001:004",
+                                lease_directory=tmp_path,
+                                backend_factory=lambda: app.native.Libusb1Transport(library=fake),
+                                detach_kernel_driver=True)
+    assert not result["ok"] and result["request_outcome"] == "unknown"
+    assert result["plc_change_possible"] is True and len(fake.sent) == 1
+    assert result["cleanup_errors"] and "send application request" in result["diagnostics"][-1]["message"]
+
+
+def test_application_restore_failure_refuses_completed_backup(tmp_path):
+    fake = ScopedFileUsb(reattach_rc=-6)
+    result = upload(tmp_path, fake, detach_kernel_driver=True)
+    assert not result["ok"] and not (tmp_path / "backup.o").exists()
+    assert result["kernel_driver_reattach_rc"] == -6 and len(fake.sent) == 2
+
+
 def test_preview_never_loads_library_opens_output_or_acquires_lease(monkeypatch):
     def forbidden(*args, **kwargs): pytest.fail("preview accessed a resource")
     monkeypatch.setattr(app.native.C, "CDLL", forbidden)

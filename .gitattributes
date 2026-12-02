@@ -1,0 +1,3 @@
+# Source/build reports bind the user's original CRLF bytes by SHA-256.
+# Preserve those bytes on add/checkout, including with core.autocrlf=input.
+modbus_realtime.py -text whitespace=cr-at-eol

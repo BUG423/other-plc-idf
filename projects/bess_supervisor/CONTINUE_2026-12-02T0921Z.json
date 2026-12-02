@@ -1,0 +1,199 @@
+{
+  "schema": "plcidf.bess.continue-session.v1",
+  "recorded_at_utc": "2026-12-02T09:23:16.572498+00:00",
+  "purpose": "Explicit user request to continue existing PLC program; no application/strategy changes",
+  "before": {
+    "diagnostic": {
+      "path": ".plcidf/bess_supervisor/20261202T092101Z-continue-plc/initial-diagnostics.json",
+      "sha256": "b4f5b18dfd2f09a53b7d746e679ca9075d1c93f5e961bdd2d6811287fe130e19",
+      "size": 70258
+    },
+    "io": {
+      "path": ".plcidf/bess_supervisor/20261202T092101Z-continue-plc/initial-io.json",
+      "sha256": "4fea8579d2faf9851dadfbeb63c9dc4855cbe23e7701bbd6a9b4e9ba635e883e",
+      "size": 14586
+    },
+    "state": {
+      "schema_version": 1,
+      "publish_sequence": 308815,
+      "engine": {
+        "state": {
+          "code": 13,
+          "name": "FAULT_LOCKED"
+        },
+        "error": {
+          "code": 3,
+          "name": "HAL"
+        },
+        "read_generation": 7349,
+        "completed_cycles": 7349,
+        "tx_bytes": 396858,
+        "rx_bytes": 654061,
+        "p_outcome": {
+          "code": 0,
+          "name": "NOT_SENT"
+        },
+        "q_outcome": {
+          "code": 0,
+          "name": "NOT_SENT"
+        }
+      },
+      "raw_tcp": {
+        "error": {
+          "code": 3,
+          "name": "FB_ERROR"
+        },
+        "fb_error_id": 9,
+        "operation": {
+          "code": 3,
+          "name": "CLOSE"
+        },
+        "phase": {
+          "code": 0,
+          "name": "IDLE"
+        },
+        "last_dispatch_result_low16": 1,
+        "invoke_count": 198435,
+        "connected_reported": false
+      },
+      "control": {
+        "error": {
+          "code": 0,
+          "name": "OK"
+        },
+        "business_enable": true,
+        "submissions": 7349
+      },
+      "clock": {
+        "nominal_ms": 1544075,
+        "scope": "scan-derived nominal milliseconds",
+        "physical_clock_verified": false,
+        "source_age_ms": null
+      },
+      "counter_scope": "published low32 bits only; no inferred wrap extension",
+      "ack_scope": "reported Modbus acceptance; actuator response and circuit stability unverified"
+    },
+    "receive_error_id": 115,
+    "close_error_id": 9,
+    "outstanding_p_q_writes_observed": false
+  },
+  "recovery": {
+    "stop": {
+      "path": ".plcidf/bess_supervisor/20261202T092101Z-continue-plc/recovery-stop.json",
+      "sha256": "e23f2cb557f04b54fab1e7032f4c4703bdf5639033d5017b189a711bf9a12987",
+      "size": 14784
+    },
+    "run": {
+      "path": ".plcidf/bess_supervisor/20261202T092101Z-continue-plc/recovery-run.json",
+      "sha256": "91fd21f8502fe9ff270b14231577cc20dfd294af52cd347bfc93cf4d14b42ccd",
+      "size": 18145
+    },
+    "scope": "One explicit new session after read-side fault with both outcomes NOT_SENT; no automatic write replay"
+  },
+  "after": {
+    "diagnostic": {
+      "path": ".plcidf/bess_supervisor/20261202T092101Z-continue-plc/recovery-diagnostics.json",
+      "sha256": "c3ed3f0ab405acc0797f1320b50d845bedebad1232d26dfe1beb3a407ab7cd3e",
+      "size": 128434
+    },
+    "completed_cycles_range": [
+      0,
+      12
+    ],
+    "errors_observed": false,
+    "output": {
+      "path": ".plcidf/bess_supervisor/20261202T092101Z-continue-plc/recovered-output.json",
+      "sha256": "3ec631f713420c86fdb3ae43d8980a2b5e5cc1a19515f0c565ba12c17f6678b6",
+      "size": 34641
+    },
+    "latest_output": {
+      "publish_sequence": 3935,
+      "consumed_input_sequence": 106,
+      "ready": true,
+      "output_valid": true,
+      "Pcmd": 0.0,
+      "Qcmd": 0.25495558977127075,
+      "mode": 1
+    }
+  },
+  "steady_confirmation": {
+    "record": {
+      "path": ".plcidf/bess_supervisor/20261202T092101Z-continue-plc/steady-confirmation.json",
+      "sha256": "9ec0a18ef72183c3d838e0e9656d94e34a0312c9249c3b41c3b8886c3bf85766",
+      "size": 305692
+    },
+    "ok": true,
+    "valid_frames": 30,
+    "completed_cycles_range": [
+      281,
+      428
+    ],
+    "last_diagnostic": {
+      "schema_version": 1,
+      "publish_sequence": 15875,
+      "engine": {
+        "state": {
+          "code": 10,
+          "name": "RX_Q"
+        },
+        "error": {
+          "code": 0,
+          "name": "NONE"
+        },
+        "read_generation": 429,
+        "completed_cycles": 428,
+        "tx_bytes": 23166,
+        "rx_bytes": 38176,
+        "p_outcome": {
+          "code": 2,
+          "name": "ACKNOWLEDGED"
+        },
+        "q_outcome": {
+          "code": 1,
+          "name": "IN_FLIGHT"
+        }
+      },
+      "raw_tcp": {
+        "error": {
+          "code": 0,
+          "name": "OK"
+        },
+        "fb_error_id": 0,
+        "operation": {
+          "code": 2,
+          "name": "RECEIVE"
+        },
+        "phase": {
+          "code": 3,
+          "name": "POLL"
+        },
+        "last_dispatch_result_low16": 1,
+        "invoke_count": 11585,
+        "connected_reported": true
+      },
+      "control": {
+        "error": {
+          "code": 0,
+          "name": "OK"
+        },
+        "business_enable": true,
+        "submissions": 429
+      },
+      "clock": {
+        "nominal_ms": 79375,
+        "scope": "scan-derived nominal milliseconds",
+        "physical_clock_verified": false,
+        "source_age_ms": null
+      },
+      "counter_scope": "published low32 bits only; no inferred wrap extension",
+      "ack_scope": "reported Modbus acceptance; actuator response and circuit stability unverified"
+    },
+    "sampled_error_count": 0
+  },
+  "application_download_performed": false,
+  "algorithm_changed": false,
+  "cpu_leave_intent": "RUN/autonomous NET2, no further zero/STOP command",
+  "raw_run_dir": ".plcidf/bess_supervisor/20261202T092101Z-continue-plc",
+  "related_operation_log": "projects/bess_supervisor/OPERATION_LOG_2026-12-02.json",
+  "leave_state": "RUN; autonomous NET2 continued; finite USB observer completed and released lease"
+}

@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 
@@ -28,6 +29,7 @@ ASSETS = (
     "plc/tools/read_autoshop_online.ps1",
     "plc/tools/read_easy521_usb_memory.ps1",
     "plc/tools/read_easy521_usb_runtime.ps1",
+    "plc/tools/setup_easy521_usb_host.ps1",
     "plc/tools/compile_vendor_st.ps1",
     "tools/prepare_vendor_st.py",
     "tools/compile_vendor_st.py",
@@ -67,13 +69,28 @@ ASSETS = (
     "examples/open_linux/analog_hysteresis/scenarios.json",
     "examples/open_linux/analog_hysteresis/README.md",
     "examples/open_linux/analog_hysteresis/AGENTS.md",
+    "examples/open_linux/bess_supervisor/main.st",
+    "examples/open_linux/bess_supervisor/plcidf.json",
+    "examples/open_linux/bess_supervisor/scenarios.json",
+    "examples/open_linux/bess_supervisor/README.md",
+    "examples/open_linux/bess_supervisor/mailbox/main.st",
+    "examples/open_linux/bess_supervisor/mailbox/plcidf.json",
+    "examples/open_linux/bess_supervisor/mailbox/scenarios.json",
+    "projects/bess_supervisor/config/commissioning.example.toml",
+    "projects/bess_supervisor/config/bench.loopback.example.toml",
+    "projects/bess_supervisor/COMMISSIONING.md",
+    "projects/bess_supervisor/MAILBOX_PROTOCOL.md",
     "tools/bootstrap_open_linux.py",
 )
+BESS_COMMISSIONING_ASSETS = tuple(
+    asset for asset in ASSETS if asset.startswith("projects/bess_supervisor/"))
 OPEN_LINUX_TEMPLATE = "examples/open_linux/counter/main.st"
 OPEN_LINUX_SOURCES = (
     OPEN_LINUX_TEMPLATE,
     "examples/open_linux/motor/main.st",
     "examples/open_linux/analog_hysteresis/main.st",
+    "examples/open_linux/bess_supervisor/main.st",
+    "examples/open_linux/bess_supervisor/mailbox/main.st",
 )
 EASY521_SOURCES = (
     "examples/easy521_native_probe/MAIN_plus1_body.st",
@@ -282,6 +299,219 @@ def check_native_application_imports(python: Path, directory: Path, *, cwd: Path
     return result
 
 
+def write_bess_engineering_fixture(directory: Path) -> tuple[Path, Path, dict[str, float]]:
+    """Write a purely mathematical commissioning profile and seven inputs.
+
+    ``directory`` is a temporary user project outside the checkout. The 80 V,
+    40 W and 20 var bases are arbitrary software test quantities, never device
+    ratings or mappings. Returns profile/input paths and expected pu values.
+    Local writes may raise OSError; no installed code or transport is invoked.
+    """
+    rules = {
+        "Vpu": {"unit": "V", "base": 80, "base_unit": "V"},
+        "loading": {"unit": "percent"}, "SOC": {"unit": "percent"},
+    }
+    for name in ("Pline", "Qline", "Pess", "Qess"):
+        active = name.startswith("P")
+        unit = "W" if active else "var"
+        rules[name] = {"unit": unit, "base": 40 if active else 20,
+                       "base_unit": unit, "sign": -1 if name == "Pline" else 1,
+                       "source_positive": "arbitrary mathematical source direction",
+                       "controller_positive": "arbitrary mathematical target direction"}
+    sections = []
+    for name, rule in rules.items():
+        sections.append(f"[commissioning.{name}]")
+        sections.extend(f"{key} = {json.dumps(value)}" for key, value in rule.items())
+    profile, measurements = directory / "mathematical-profile.toml", directory / "engineering.json"
+    profile.write_text("\n".join(sections) + "\n", encoding="utf-8")
+    measurements.write_text(json.dumps({"Vpu": 80, "Pline": 20, "Qline": 4,
+                                       "loading": 125, "SOC": 37.5,
+                                       "Pess": 10, "Qess": -5}) + "\n", encoding="utf-8")
+    return profile, measurements, {"Vpu": 1., "Pline": -.5, "Qline": .2,
+                                   "loading": 1.25, "SOC": .375,
+                                   "Pess": .25, "Qess": -.25}
+
+
+def check_bess_cli(python: Path, *, cwd: Path, env: dict[str, str]) -> dict:
+    """Exercise installed prepare/observe CLI routing with transport forbidden.
+
+    ``python`` identifies the fresh venv; cwd/env isolate it from the repository.
+    Returns offline JSON evidence, including the intentional template rejection.
+    Raises RuntimeError/AssertionError for a failed contract or an attempted
+    socket, subprocess or Modbus operation. The one child process may read local
+    bundled resources and save result JSON. It never connects or writes devices;
+    no native compilation, deployment, identity or hardware is verified here.
+    """
+    profile, measurements, expected = write_bess_engineering_fixture(cwd)
+    code = "\n".join([
+        "import contextlib, io, json, math, pathlib, socket, struct, subprocess, sys, tomllib",
+        "sys.dont_write_bytecode = True",
+        "def forbidden(*args, **kwargs):",
+        "    raise AssertionError('installed BESS offline CLI attempted external access')",
+        "subprocess.run = subprocess.Popen = forbidden",
+        "socket.socket = socket.create_connection = socket.getaddrinfo = forbidden",
+        "def audit(event, arguments):",
+        "    if event.startswith('socket.') or event in ('subprocess.Popen', 'os.system', 'os.posix_spawn'):",
+        "        forbidden()",
+        "sys.addaudithook(audit)",
+        "from plc_idf import cli",
+        "from plc_idf.config import runtime_asset",
+        "from plc_idf.bess.modbus import _Session",
+        "_Session.connect = _Session.request = _Session.read = _Session.write = forbidden",
+        "package = pathlib.Path(cli.__file__).resolve().parent",
+        "assets = {name: runtime_asset(pathlib.Path.cwd(), name) for name in json.loads(sys.argv[4])}",
+        "assert all(path.is_file() and path.is_relative_to(package) for path in assets.values())",
+        "def invoke(arguments):",
+        "    stdout, stderr = io.StringIO(), io.StringIO()",
+        "    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):",
+        "        status = cli.main(arguments)",
+        "    return status, stdout.getvalue(), stderr.getvalue()",
+        "profile, measurements = sys.argv[1:3]",
+        "expected = json.loads(sys.argv[3])",
+        "prepared_path = pathlib.Path('bess-prepared/preview.json')",
+        "status, printed, errors = invoke(['bess', 'prepare', '--profile', profile,",
+        "    '--input', measurements, '--sequence', '257', '--output', str(prepared_path)])",
+        "assert status == 0 and not errors, (status, errors)",
+        "assert prepared_path.read_text(encoding='utf-8') == printed",
+        "prepared = json.loads(printed)",
+        "assert prepared['schema'] == 'plcidf.bess-commissioning-preview.v1'",
+        "assert prepared['ok'] is True and prepared['status'] == 'preview'",
+        "assert set(prepared['measurements_pu']) == set(expected)",
+        "assert all(math.isclose(prepared['measurements_pu'][key], value, abs_tol=1e-9) for key, value in expected.items())",
+        "mailbox = prepared['mailbox']",
+        "assert mailbox['contract'] == 'plcidf.bess-mailbox.v1' and mailbox['sequence'] == 257",
+        "assert mailbox['enable'] is False and mailbox['reset'] is False and mailbox['valid'] is True",
+        "assert mailbox['input_address'] is None and mailbox['flags'] == 4",
+        "words = mailbox['words']",
+        "assert len(words) == 19 and all(type(word) is int and 0 <= word <= 65535 for word in words)",
+        "assert words[:2] == words[-2:] == [0, 257] and words[2] == 4",
+        "values = struct.unpack('>7f', struct.pack('>14H', *words[3:17]))",
+        "assert all(math.isclose(actual, value, rel_tol=1e-6, abs_tol=1e-7) for actual, value in zip(values, expected.values()))",
+        "assert prepared['application'] == {'status': 'not-performed', 'device_write_attempts': 0}",
+        "template = assets['projects/bess_supervisor/config/commissioning.example.toml']",
+        "rejected_path = pathlib.Path('bess-unconfigured.json')",
+        "status, printed, errors = invoke(['bess', 'prepare', '--profile', str(template),",
+        "    '--input', measurements, '--sequence', '257', '--output', str(rejected_path)])",
+        "assert status == 2 and not printed and not rejected_path.exists(), (status, printed, errors)",
+        "assert 'commissioning profile requires configuration' in errors",
+        "template_rejection = {'returncode': status, 'stderr': errors, 'output_created': False}",
+        "bench = assets['projects/bess_supervisor/config/bench.loopback.example.toml']",
+        "configuration = tomllib.loads(bench.read_text(encoding='utf-8'))['bess']",
+        "assert configuration.get('binding_verified', False) is False",
+        "assert configuration['mailbox'].get('binding_verified', False) is False",
+        "observed_path = pathlib.Path('bess-observed/preview.json')",
+        "status, printed, errors = invoke(['bess', 'observe', '--endpoint-config', str(bench),",
+        "    '--samples', '3', '--interval', '0.01', '--preview', '--output', str(observed_path)])",
+        "assert status == 0 and not errors, (status, errors)",
+        "assert observed_path.read_text(encoding='utf-8') == printed",
+        "observed = json.loads(printed)",
+        "assert observed['schema'] == 'plcidf.bess-mailbox-observe.v1'",
+        "assert observed['ok'] is True and observed['status'] == 'preview'",
+        "assert observed['samples_requested'] == 3 and observed['interval_s'] == 0.01",
+        "assert observed['connection'] == {'attempts': 0, 'established': False}",
+        "assert observed['read']['attempts'] == observed['read']['responses'] == 0",
+        "assert observed['write'] == {'attempts': 0, 'status': 'not-performed'}",
+        "assert observed['packets'] == observed['observations'] == []",
+        "assert observed['mailbox']['binding_verified_operator_declaration'] is False",
+        "assert observed['assurance']['register_binding'] == 'unknown'",
+        "print(json.dumps({'module': str(package), 'installed_assets': {name: str(path) for name, path in assets.items()},",
+        "    'prepare': prepared, 'prepare_output_matches_stdout': True,",
+        "    'unconfigured_template_rejected': template_rejection, 'observe_preview': observed,",
+        "    'observe_output_matches_stdout': True, 'verified_binding_required': False,",
+        "    'guarded_access': ['socket', 'subprocess', 'Modbus connect/read/write/request'],",
+        "    'native_compilation_executed': False, 'hardware_accessed': False}))",
+    ])
+    result = json.loads(run([str(python), "-c", code, str(profile), str(measurements),
+                            json.dumps(expected), json.dumps(BESS_COMMISSIONING_ASSETS)],
+                           cwd=cwd, env=env, timeout=30).stdout)
+    if Path(result["module"]).is_relative_to(ROOT):
+        raise RuntimeError("BESS CLI distribution check accidentally imported the checkout")
+    return result
+
+
+def check_usb_cli_previews(python: Path, *, cwd: Path, env: dict[str, str]) -> dict:
+    """Verify installed USB plans and native previews without host operations.
+
+    The fresh interpreter may read its own package/config only. Guarded Windows
+    commands, Linux discovery, libusb and subprocess calls must stay unused.
+    Returns plan/import evidence; this is not Windows installation or PLC I/O.
+    """
+    code = "\n".join([
+        "import contextlib, ctypes, io, json, pathlib, socket, subprocess",
+        "def forbidden(*args, **kwargs): raise AssertionError('USB preview performed host/device access')",
+        "socket.socket = socket.create_connection = subprocess.run = subprocess.Popen = ctypes.CDLL = forbidden",
+        "from plc_idf import cli, interop, usb_automation, usb_linux",
+        "from plc_idf.config import runtime_asset",
+        "interop.run_command = usb_linux.discover_easy521 = usb_linux.execute_udev_plan = forbidden",
+        "usb_automation.discover_easy521 = usb_automation.load_config = forbidden",
+        "plans = {}",
+        "for action in ('setup', 'ensure'):",
+        "    out = io.StringIO()",
+        "    with contextlib.redirect_stdout(out): status = cli.main(['usb', action, '--json'])",
+        "    plan = json.loads(out.getvalue())",
+        "    assert status == 0 and plan['ok'] is True and plan['status'] == 'preview'",
+        "    assert plan['events'] == [] and plan['device_access'] is False and plan['host_change_possible'] is False",
+        "    plans[action] = plan['status']",
+        "def operation(**options):",
+        "    assert options == {'execute': False, 'linux_device': None}",
+        "    return {'ok': True, 'status': 'preview'}",
+        "assert usb_automation.automatic_native_operation(operation, execute=False) == {'ok': True, 'status': 'preview'}",
+        "package = pathlib.Path(cli.__file__).resolve().parent",
+        "helper = runtime_asset(pathlib.Path.cwd(), 'plc/tools/setup_easy521_usb_host.ps1')",
+        "assert helper.is_file() and helper.is_relative_to(package)",
+        "print(json.dumps({'plans': plans, 'helper': str(helper), 'guarded_native_preview': True, 'hardware_accessed': False}))",
+    ])
+    return json.loads(run([str(python), '-c', code], cwd=cwd, env=env, timeout=30).stdout)
+
+
+def check_model_cli(python: Path, *, cwd: Path, env: dict[str, str]) -> dict:
+    """Inspect/export a synthetic SLX with the installed CLI, without engines.
+
+    Only fixture/report files inside the temporary user project are written.
+    Socket, libusb and subprocess access is forbidden inside the child. The
+    result proves installed static tooling and source preservation, not model
+    simulation, numerical equivalence or PLC timing.
+    """
+    code = "\n".join([
+        "import contextlib, ctypes, hashlib, io, json, pathlib, socket, subprocess, xml.etree.ElementTree as ET",
+        "from zipfile import ZipFile",
+        "def forbidden(*args, **kwargs): raise AssertionError('model/timing CLI attempted external execution')",
+        "socket.socket = socket.create_connection = subprocess.run = subprocess.Popen = ctypes.CDLL = forbidden",
+        "from plc_idf import cli",
+        "source = pathlib.Path('source-fixture.slx')",
+        "root = ET.Element('ModelInformation'); model = ET.SubElement(root, 'Model')",
+        "ET.SubElement(model, 'P', Name='InitFcn').text = 'error(\"must not execute\")'",
+        "ET.SubElement(model, 'System')",
+        "sf = ET.Element('Stateflow'); chart = ET.SubElement(sf, 'chart', id='7')",
+        "script = 'function y = controller(u)\\ny = min(1.0, u);\\nend'",
+        "ET.SubElement(chart, 'P', Name='script').text = script",
+        "with ZipFile(source, 'w') as archive:",
+        "    archive.writestr('simulink/blockdiagram.xml', ET.tostring(root))",
+        "    archive.writestr('simulink/stateflow/chart_7.xml', ET.tostring(sf))",
+        "digest = hashlib.sha256(source.read_bytes()).hexdigest()",
+        "out = io.StringIO()",
+        "with contextlib.redirect_stdout(out):",
+        "    status = cli.main(['model', 'inspect', str(source), '--json', '--output', 'model-report.json', '--extract-dir', 'model-source'])",
+        "report = json.loads(out.getvalue())",
+        "assert status == 0 and report['evidence_scope'] == 'static-only' and report['source_sha256'] == digest",
+        "assert pathlib.Path('model-report.json').read_text() == out.getvalue()",
+        "assert hashlib.sha256(source.read_bytes()).hexdigest() == digest",
+        "manifest = json.loads(pathlib.Path('model-source/manifest.json').read_text())",
+        "assert manifest['model_executed'] is manifest['matlab_used'] is manifest['device_access'] is False",
+        "assert len(manifest['files']) == 1",
+        "assert (pathlib.Path('model-source') / manifest['files'][0]['path']).read_text() == script",
+        "out = io.StringIO()",
+        "with contextlib.redirect_stdout(out):",
+        "    status = cli.main(['bess', 'timing-check', '--task-ms', '5', '--measurement-ms', '20', '--window-scans', '10', '--dwell-scans', '10', '--recover-scans', '10', '--timeout-scans', '20'])",
+        "timing = json.loads(out.getvalue())",
+        "assert status == 0 and timing['status'] == 'assessed' and timing['hard_real_time_proved'] is False",
+        "assert all(value is None for value in timing['measured'].values())",
+        "assert any(risk['code'] == 'MEASUREMENT_SLOWER_THAN_TASK' for risk in timing['risks'])",
+        "print(json.dumps({'static_model_inspection': 'passed', 'source_export': 'passed', 'input_unchanged': True, 'timing_contract': 'passed', 'matlab_used': False, 'device_access': False}))",
+    ])
+    return json.loads(run([str(python), '-c', code], cwd=cwd, env=env, timeout=30).stdout)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path)
@@ -308,7 +538,26 @@ def main() -> int:
         wheel, = artifacts.glob("*.whl")
         sdist, = artifacts.glob("*.tar.gz")
         asset_hashes = {}
+        sdist_asset_hashes = {}
+        with tarfile.open(sdist, "r:gz") as archive:
+            members = {member.name.split("/", 1)[1]: member for member in archive.getmembers()
+                       if member.isfile() and "/" in member.name}
+            project_resources = sorted(name for name in members
+                                       if name.startswith("projects/bess_supervisor/"))
+            if project_resources != sorted(BESS_COMMISSIONING_ASSETS):
+                raise RuntimeError(f"sdist must bundle only the four BESS commissioning resources: {project_resources}")
+            for asset in ASSETS:
+                with archive.extractfile(members[asset]) as source:
+                    bundled = source.read()
+                if bundled != (ROOT / asset).read_bytes():
+                    raise RuntimeError(f"sdist resource differs from source: {asset}")
+                sdist_asset_hashes[asset] = hashlib.sha256(bundled).hexdigest()
         with zipfile.ZipFile(wheel) as archive:
+            resource_prefix = "plc_idf/_resources/"
+            project_resources = sorted(name.removeprefix(resource_prefix) for name in archive.namelist()
+                                       if name.startswith(resource_prefix + "projects/bess_supervisor/"))
+            if project_resources != sorted(BESS_COMMISSIONING_ASSETS):
+                raise RuntimeError(f"Wheel must bundle only the four BESS commissioning resources: {project_resources}")
             templates = sorted(name for name in archive.namelist()
                                if name.startswith("plc_idf/_resources/")
                                and name.lower().endswith(".st"))
@@ -354,6 +603,8 @@ def main() -> int:
             "template = runtime_asset(root, 'examples/open_linux/counter/main.st')",
             "motor = runtime_asset(root, 'examples/open_linux/motor/main.st').parent",
             "analog = runtime_asset(root, 'examples/open_linux/analog_hysteresis/main.st').parent",
+            "bess = runtime_asset(root, 'examples/open_linux/bess_supervisor/main.st').parent",
+            "bess_mailbox = runtime_asset(root, 'examples/open_linux/bess_supervisor/mailbox/main.st').parent",
             "package = pathlib.Path(plc_idf.__file__).resolve().parent",
             "installed_templates = sorted(p for p in (package / '_resources').rglob('*')",
             "    if p.is_file() and p.suffix.lower() == '.st')",
@@ -371,12 +622,25 @@ def main() -> int:
             "assert bootstrap.is_file() and bootstrap.is_relative_to(package)",
             "assert template.is_file() and template.is_relative_to(package)",
             "probe_templates = [PROBE_DIRECTORY / ('MAIN_plus' + str(i) + '_body.st') for i in (1, 2)]",
-            "assert installed_templates == sorted([template, motor / 'main.st', analog / 'main.st', *probe_templates])",
+            "assert installed_templates == sorted([template, motor / 'main.st', analog / 'main.st', bess / 'main.st', bess_mailbox / 'main.st', *probe_templates])",
             "assert PROBE_DIRECTORY.is_relative_to(package)",
             "assert all(inspect_probe(path, i)['ok'] for i, path in enumerate(probe_templates, 1))",
             "for example in (motor, analog):",
             "    assert example.is_relative_to(package)",
             "    assert all((example / name).is_file() for name in ('main.st', 'plcidf.json', 'scenarios.json', 'README.md', 'AGENTS.md'))",
+            "for example in (bess, bess_mailbox):",
+            "    assert example.is_relative_to(package)",
+            "    assert all((example / name).is_file() for name in ('main.st', 'plcidf.json', 'scenarios.json'))",
+            "from plc_idf.bess.modbus import Endpoint, perform",
+            "import socket",
+            "saved_socket = socket.socket",
+            "def no_network(*args, **kwargs): raise AssertionError('installed BESS preview accessed network')",
+            "socket.socket = no_network",
+            "try:",
+            "    bess_preview = perform('write', Endpoint('127.0.0.1'), pcmd=-0.2, qcmd=0.0)",
+            "    assert bess_preview['ok'] and bess_preview['status'] == 'preview'",
+            "finally:",
+            "    socket.socket = saved_socket",
             "assert root == pathlib.Path.cwd()",
             "print(json.dumps({'module': plc_idf.__file__, 'root': str(root),",
             "'monitor_dir': cfg.paths.wsl_tools, 'bridge': str(bridge),",
@@ -392,7 +656,8 @@ def main() -> int:
             "'evidence_path': str(evidence_path(cfg)),",
             "'bootstrap': str(bootstrap), 'st_template': str(template),",
             "'installed_st_templates': [str(p) for p in installed_templates],",
-            "'control_examples': {'motor': str(motor), 'analog_hysteresis': str(analog)},",
+            "'control_examples': {'motor': str(motor), 'analog_hysteresis': str(analog), 'bess_supervisor': str(bess), 'bess_mailbox': str(bess_mailbox)},",
+            "'bess_preview_without_network': bess_preview['status'] == 'preview',",
             "'pymodbus': pymodbus.__version__, 'pyserial': serial.__version__}))",
         ])], cwd=project, env=env)
         paths = json.loads(probe.stdout)
@@ -419,6 +684,16 @@ def main() -> int:
             python, Path(paths["native_application_assets"]["easy521_application_usb.py"]),
             cwd=project, env=env)
         cli = venv / "bin/plcidf"
+        usb_cli_checks = check_usb_cli_previews(python, cwd=project, env=env)
+        model_cli_checks = check_model_cli(python, cwd=project, env=env)
+        run([str(cli), 'model', 'inspect', '--help'], cwd=project, env=env)
+        run([str(cli), 'bess', 'timing-check', '--help'], cwd=project, env=env)
+        for action in ('status', 'setup', 'ensure'):
+            run([str(cli), 'usb', action, '--help'], cwd=project, env=env)
+        for action in ("prepare", "observe"):
+            run([str(cli), "bess", action, "--help"], cwd=project, env=env, timeout=30)
+        bess_cli_checks = check_bess_cli(python, cwd=project, env=env)
+        bess_cli_checks["help_checked"] = ["plcidf bess prepare", "plcidf bess observe"]
         for worker in ("prepare_vendor_worker", "compile_vendor_worker"):
             run([str(python), paths[worker], "--help"], cwd=project, env=env)
         for name in ("compile_easy521_native_probe.py", "bind_native_application.py",
@@ -561,11 +836,15 @@ def main() -> int:
             "sdist": sdist.name,
             "sdist_sha256": hashlib.sha256(sdist.read_bytes()).hexdigest(),
             "runtime_asset_sha256": asset_hashes,
+            "sdist_runtime_asset_sha256": sdist_asset_hashes,
             "installed_paths": paths,
             "alias_version": alias.stdout.strip(),
+            "usb_cli_checks": usb_cli_checks,
+            "model_cli_checks": model_cli_checks,
             "tested_scenarios": ["steady", "low_voltage", "overload"],
             "vendor_intermediate_preparation": prepared,
             "vendor_windows_compilation_executed": False,
+            "bess_cli_checks": bess_cli_checks,
             "easy521_offline_doctor": easy_doctor,
             "usb_memory_preview": {
                 "result": memory_preview,

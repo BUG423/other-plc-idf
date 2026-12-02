@@ -1,10 +1,12 @@
 """cli.py — plcidf（PLC-IDF CLI；曾用名 py2plc，旧命令名保留为等价别名）命令行入口。
 
-子命令与状态（2026-10-17）：
+主要子命令（硬件验证范围以日期报告为准）：
     targets  Easy521 / open-linux 目标能力，不探测设备
     toolchain 固定 MatIEC 工具链引导与只读校验
     run/stop open-linux 已部署应用的有限扫描执行和核验停止
     verify   编译本地 ST 并按逐扫描场景自动验收，输出 AI 可读诊断
+    bess     工程量离线预览、输出邮箱只读观测、独立数据传输与台架输入
+    model    无 MATLAB 的 SLX 静态结构/源码检查，显式导出来源清单
     build/flash/monitor 支持 --target open-linux，本地原生 ST 闭环
 
     以下 Easy521 默认入口保留，其 Windows/硬件验证与 open-linux 分别报告：
@@ -180,6 +182,13 @@ def build_parser() -> argparse.ArgumentParser:
     _add_config_option(s)
     s.set_defaults(handler=_cmd_sim)
 
+    # The BESS endpoint config has its own namespace: a PLC-IDF bridge config
+    # cannot silently select a simulator or the proposed PLC mailbox mapping.
+    from .bess.modbus import configure_parser as configure_bess_parser
+    bess = sub.add_parser("bess", help="储能工程量预览、邮箱只读观测、Modbus 传输与仿真台架")
+    configure_bess_parser(bess)
+    bess.set_defaults(handler=_cmd_bess)
+
     # ---- devices：USB 设备在线状态 ----
     d = sub.add_parser(
         "devices", help="USB 设备在线状态表（usbipd list 只读 interop + "
@@ -188,6 +197,24 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--json", action="store_true", help="附加机器可读 JSON 输出")
     _add_config_option(d)
     d.set_defaults(handler=_cmd_devices)
+
+    usb = sub.add_parser("usb", help="Easy521 USB 只读状态、Windows/WSL 共享与权限自动准备")
+    _add_config_option(usb)
+    usb_actions = usb.add_subparsers(dest="usb_action", required=True)
+    for name in ("status", "setup", "ensure"):
+        action = usb_actions.add_parser(name, help={
+            "status": "只读 usbipd state 与 Linux sysfs，不改设备或系统",
+            "setup": "准备精确产品的 AutoBind 与 udev 规则（默认仅预览）",
+            "ensure": "按需附加并核验当前用户节点权限（默认仅预览）"}[name])
+        action.add_argument("--busid", help="精确 Windows BUSID；省略时只接受唯一在线 0471:a531")
+        action.add_argument("--distribution", help="WSL 发行版；默认当前发行版或 Ubuntu")
+        action.add_argument("--timeout", type=float, default=60, help="总期限，秒（1..120）")
+        action.add_argument("--json", action="store_true", help="输出版本化 JSON 结果")
+        if name != "status":
+            action.add_argument("--execute", action="store_true",
+                                help="执行 host 准备；缺失 Windows 规则时自动请求正常 UAC")
+        _add_config_option(action)
+        action.set_defaults(handler=_cmd_usb)
 
     # ---- new / init / check：可移植文本工程（离线） ----
     for name in ("new", "init"):
@@ -218,6 +245,13 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--state-dir", help="open-linux 本机运行时目录")
     _add_config_option(doctor)
     doctor.set_defaults(handler=_cmd_doctor)
+
+    from .model_cli import configure_parser as configure_model_parser
+    model = sub.add_parser('model', help='无 MATLAB 的 SLX 只读结构与源码提取')
+    model_inspect = configure_model_parser(model)
+    _add_config_option(model)
+    _add_config_option(model_inspect)
+    model.set_defaults(handler=_cmd_model)
 
     sync = sub.add_parser("sync", help="同步 MAIN 文本到已打开的原生工程（默认只读 diff）")
     sync.add_argument("--source", required=True, metavar="FILE", help="UTF-8 MAIN 正文")
@@ -575,6 +609,25 @@ def _cmd_sim(args: argparse.Namespace, cfg, evidence: EvidenceLogger) -> int:
 
 # =====================【devices】=====================
 
+def _cmd_usb(args: argparse.Namespace, cfg, evidence: EvidenceLogger) -> int:
+    """Host-only USB orchestration; no PLC authorization or protocol request."""
+    from .usb_automation import manage_usb
+    result = manage_usb(cfg, action=args.usb_action, execute=getattr(args, "execute", False),
+                        busid=args.busid, distribution=args.distribution, timeout_s=args.timeout)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(f"[plcidf] usb {args.usb_action}: {result['status']} ({result['stage']})")
+        if result.get("linux_device"):
+            print(f"Linux USB {result['linux_device']}; node access={result['host_node_ready']}; "
+                  f"driver free={result['native_ready']}; managed session={result['managed_session_ready']}")
+        if result.get("error"):
+            print(result["error"], file=sys.stderr)
+        if result["status"] == "preview":
+            print(json.dumps(result["plan"], ensure_ascii=False, indent=2))
+    return 0 if result["ok"] else (124 if result["status"] == "timeout" else 1)
+
+
 def _cmd_devices(args: argparse.Namespace, cfg, evidence: EvidenceLogger) -> int:
     status = probe_devices(cfg)
     if args.json:
@@ -780,6 +833,25 @@ def _open_manifest_path(value):
                 raise ValueError("bundle pointer no longer matches the recorded build")
             return str(target)
     return value
+
+
+def _cmd_model(args, cfg, evidence):
+    """Run explicit local model inspection/export; no compiler or device I/O."""
+    from .model_cli import run_args
+    return run_args(args)
+
+
+def _cmd_bess(args, cfg, evidence):
+    """Run explicit BESS endpoint operations; preview never accesses a device.
+
+    Args contain the BESS subparser's endpoint config and bounded operation.
+    Return its CLI status; protocol evidence is emitted by the BESS module.
+    Network side effects occur only for reads or explicitly executed writes.
+    This does not build, download, or change a PLC's CPU mode.
+    """
+    from .bess.modbus import run_args, validate_result_path
+    validate_result_path(args.output, cfg.source)
+    return run_args(args)
 
 
 def _cmd_targets(args, cfg, evidence):
