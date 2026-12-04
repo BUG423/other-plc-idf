@@ -2,11 +2,11 @@
 import json
 
 from plc_idf import cli
-from .conftest import write_cfg
 
 
 def test_ctrl_c_is_structured_and_nonzero(tmp_path, monkeypatch, capsys, clean_env):
-    config = write_cfg(tmp_path / "tool.toml", tmp_path / "evidence.jsonl")
+    config = tmp_path / "tool.toml"
+    config.write_text("")
 
     class InterruptedBackend:
         def install(self):

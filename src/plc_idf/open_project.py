@@ -36,7 +36,7 @@ requirement changes and explain that change. Never weaken or rewrite expectation
 merely to make a failed implementation pass.
 
 This target is a local Linux memory-only runtime. Report results as local-only;
-do not switch to Easy521 or operate hardware without an explicitly selected
+do not switch targets or operate hardware without an explicitly selected
 target and task. No independent chat UI or AI-provider API is required.
 
 In the final report include program/source hashes, each scenario's pass/fail
@@ -132,7 +132,7 @@ def create_open_project(path: str | Path, *, name: str | None = None,
             "This complete IEC ST source is compiled by MatIEC and executed by the local scan runtime.\n"
             "Edit main.st, then use plcidf build --target open-linux --project . --execute.\n"
             "Task configuration and plcidf.json must agree. Physical I/O and hard real-time timing\n"
-            "are not provided by this profile. It is not an Easy521 application package.\n",
+            "are not provided by this profile. Device deployment uses a project adapter.\n",
             encoding="utf-8")
     return check_open_project(root)
 

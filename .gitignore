@@ -34,11 +34,11 @@ $RECYCLE.BIN/
 .vscode/
 .mimocode/
 
-# ============================================================
-# 证据与验收数据：一律入库，绝不忽略（也不被上面任何规则波及）
-# - wsl-probe/        USB/RTU 证伪与 TUN 假连接的原始探测数据
-#                     （含大文件 plc_discover_run2_INVALID_tun_fakeaccept.json，须保留）
-# - plc/easy521/evidence/  硬件验收截图与清单（烧录/编译验收证据）
-# ============================================================
-!wsl-probe/**
-!plc/easy521/evidence/**
+# ===== Public SDK boundary: applications and device records live elsewhere =====
+/projects/
+/data/
+/evidence/
+/wsl-probe/
+/logs/
+/plc/
+/wsl-tools/

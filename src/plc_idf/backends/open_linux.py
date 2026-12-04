@@ -156,9 +156,9 @@ void config_run__(unsigned long tick);
 TIME __CURRENT_TIME;
 BOOL __DEBUG = 0;
 /* The pinned MatIEC library declares its own math entry points instead of
- * calling libc directly. BESS uses SQRT_REAL/SQRT_LREAL, whose generated code
+ * calling libc directly. SQRT_REAL/SQRT_LREAL generated code
  * invokes this double-precision shim then narrows REAL results as generated.
- * This implements the host runtime contract only, not an Easy521 vendor ABI. */
+ * This implements the host runtime contract only, without a device ABI claim. */
 double iec_lib_sqrt(double value) { return sqrt(value); }
 static volatile sig_atomic_t stopping = 0;
 static const char *build_identity = NULL;

@@ -24,12 +24,10 @@ from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
 import zlib
 
 
-# Observed verbatim in the old ieee33_bess_adaptive_R2022b.slx (SHA-256
-# eee447e181b93f988a6ea37353e24e524a3a250769b3d526569a323d4ea33feb)
-# and data/ieee33_bess_adaptiveys_R2022b.slx (SHA-256
-# 829e870b793acd9cc83b1605c44e8d8b24caa2d6ddd76fc88f230d2ff63b32ee).
-# This allowlist is evidence for those system relationships, not a claim that
-# every Simulink release uses the same URI. Other types remain unresolved.
+# This exact URI was observed in inspected SLX relationship XML and is also
+# covered by synthetic ZIP fixtures. It identifies supported system links,
+# without claiming every Simulink release uses this URI. Other types remain
+# unresolved; application-specific sample identities belong to their project.
 _SYSTEM_RELATIONSHIP_TYPES = frozenset({
     "http://schemas.mathworks.com/simulink/2010/relationships/system",
 })

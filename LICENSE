@@ -2,7 +2,7 @@ Required Notice: Copyright (c) 2026 PLC-IDF Contributors
 
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-PLC-IDF — 汇川 Easy521 PLC 的 ESP-IDF 风格开源工具链
+PLC-IDF — 面向 PLC 应用开发的 ESP-IDF 风格工具链
 （Linux 里 write/build/flash/monitor；曾用名 py2plc）
 
 本项目依 PolyForm Noncommercial 1.0.0 授权：仅限非商业目的使用。

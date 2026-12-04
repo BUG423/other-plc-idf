@@ -5,8 +5,8 @@ remain in place after release: unlinking a lock file would let two processes
 lock different inodes for the same resource. A crashed holder is recovered on
 the next successful lock and its metadata is retained in the new record.
 
-This coordinates PLC-IDF processes; an independently started Windows AutoShop
-does not participate in these locks.
+This coordinates cooperating PLC-IDF processes; external tools do not
+participate in these locks.
 """
 
 from __future__ import annotations
@@ -165,8 +165,3 @@ class LeaseSet:
         stack, self._stack = self._stack, None
         if stack is not None:
             return stack.__exit__(*args)
-
-
-def bridge_lease(busid: str, vidpid: str, **kwargs) -> LeaseSet:
-    """Reserve the USB location and the shared AutoShop interactive desktop."""
-    return LeaseSet([device_resource(busid, vidpid), "autoshop:interactive-desktop"], **kwargs)

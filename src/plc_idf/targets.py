@@ -1,7 +1,7 @@
 """Versioned target capabilities, separate from device instances and transports.
 
 Static capabilities describe code paths, never the state of a connected PLC.
-The existing USB-only v1 deployment records keep their strict validation.
+Device-specific compilers and transports belong to application adapters.
 """
 from __future__ import annotations
 
@@ -39,21 +39,19 @@ class TargetProfile:
 
 
 _PROFILES = {
-    "easy521": TargetProfile(
-        "easy521", "Inovance Easy521 / existing vendor runtime", "AutoShop LiteST",
-        "autoshop-working-project", "inovance-vendor", "Windows AutoShop + Linux CLI",
-        ("vendor-usb", "modbus-tcp", "modbus-serial"),
-        ("new", "check", "build", "flash", "monitor"),
-        ("Build requires an existing compatible AutoShop working project",
-         "Application download and real PLC runtime results remain unverified",
-         "USB BUSID and VID/PID checks are retained in v1 deployment paths")),
     "open-linux": TargetProfile(
         "open-linux", "Local Linux / MatIEC scan runtime", "MatIEC IEC ST subset",
         "matiec-gcc", "plcidf-local-scan", "Linux", ("local-filesystem",),
         ("new", "check", "build", "flash", "run", "stop", "monitor", "verify"),
         ("Local runtime only; no physical I/O provider or remote device deployment",
          "Functional scan execution does not validate hard real-time deadlines",
-         "Application packages are not compatible with Easy521 vendor firmware")),
+         "Local executables are not device firmware")),
+    "project-adapter": TargetProfile(
+        "project-adapter", "Application-owned target component", "Project-defined ST",
+        "project-adapter", "project-adapter", "Adapter-defined", ("adapter-defined",),
+        ("check", "build", "flash", "run", "stop", "monitor", "doctor"),
+        ("Target compiler, download and monitor implementation belong to the application",
+         "Declared capabilities are not device verification")),
 }
 
 
