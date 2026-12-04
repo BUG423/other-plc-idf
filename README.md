@@ -65,7 +65,7 @@ sudo apt-get install build-essential autoconf automake bison flex
 plcidf toolchain --install --local-autotools --json
 ```
 
-`PLC_IDF_PATH` 指向 SDK checkout。应用放在 SDK 外部；安装后的 `plcidf` 可直接操作这些项目，无需复制 SDK 源码。
+`PLC_IDF_PATH` 指向 SDK checkout。应用放在独立的 `projects/<项目名>/` 下，该目录整体被 Git 忽略；也可使用仓库外路径。安装后的 `plcidf` 可直接操作这些项目，无需复制 SDK 源码。
 
 ### 创建、修改并验证 ST
 

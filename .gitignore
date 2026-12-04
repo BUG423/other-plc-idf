@@ -34,7 +34,7 @@ $RECYCLE.BIN/
 .vscode/
 .mimocode/
 
-# ===== Public SDK boundary: applications and device records live elsewhere =====
+# ===== Public SDK boundary: local applications and device records stay untracked =====
 /projects/
 /data/
 /evidence/
