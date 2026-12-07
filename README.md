@@ -47,7 +47,7 @@ flowchart LR
 
 ### 安装 SDK
 
-需要 Python 3.12 或更新版本。本地 ST 编译另需 GCC、Autoconf、Automake、Bison 和 Flex。
+以下是 Linux／WSL 的安装方式，需要 Python 3.12 或更新版本。本地 ST 编译另需 GCC、Autoconf、Automake、Bison 和 Flex。
 
 ```bash
 git clone --branch main https://github.com/BUG423/other-plc-idf.git
@@ -66,6 +66,22 @@ plcidf toolchain --install --local-autotools --json
 ```
 
 `PLC_IDF_PATH` 指向 SDK checkout。应用放在独立的 `projects/<项目名>/` 下，该目录整体被 Git 忽略；也可使用仓库外路径。安装后的 `plcidf` 可直接操作这些项目，无需复制 SDK 源码。
+
+### 在 Mac 上一条命令验证 ST
+
+在 SDK checkout 根目录运行：
+
+```bash
+./tools/verify-macos examples/open_linux/motor
+```
+
+将路径换成自己的 `open-linux` 工程即可。命令使用 Lima 启动专用的 Ubuntu 虚拟机，首次运行下载缺少的工具，后续复用虚拟机磁盘和已校验的 MatIEC。Mac 重启或虚拟机关机后再次运行同一条命令即可。已有 Lima 可通过 `PATH` 使用，否则命令下载并校验固定版本。
+
+命令将项目清单、ST 源码和 `scenarios.json` 交给本机虚拟机，直接运行 `plcidf verify`，在标准输出返回 JSON 并保留验证的退出状态。报告中的构建产物和扫描记录路径位于虚拟机内。可以用 `limactl stop plcidf-verify` 关闭虚拟机，工具链和报告仍保留在虚拟机磁盘上。如果命令为你安装了 Lima，使用它的完整路径：
+
+```bash
+"${LIMA_HOME:-$HOME/.lima}/_plcidf/lima-2.3.0/bin/limactl" stop plcidf-verify
+```
 
 ### 创建、修改并验证 ST
 

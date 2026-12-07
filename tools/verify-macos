@@ -1,0 +1,124 @@
+#!/bin/bash
+# Host entry point for an open-linux application's ST and scenario files.
+# The dedicated Lima guest keeps the compiler and writes the run evidence.
+set -euo pipefail
+
+usage() {
+    printf 'Usage: %s PROJECT_DIR\n' "${0##*/}"
+}
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    usage
+    exit
+fi
+[[ $# == 1 ]] || { usage >&2; exit 2; }
+[[ $(uname -s) == Darwin ]] || fail 'Use plcidf -C PROJECT_DIR verify on Linux.'
+
+sdk=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+project=$(cd -- "$1" && pwd -P)
+stage=$(mktemp -d)
+lima_stage=
+locked=false
+lima_home=${LIMA_HOME:-"$HOME/.lima"}
+support="$lima_home/_plcidf"
+cleanup() {
+    rm -rf -- "$stage"
+    if [[ -n "$lima_stage" ]]; then
+        rm -rf -- "$lima_stage"
+    fi
+    if "$locked"; then
+        rm -f -- "$support/setup.lock"
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Send only the declared verification inputs, with no host directory mounted.
+# Keep the manifest byte-for-byte so the resulting source evidence is comparable.
+copy_input() {
+    local relative=$1 resolved
+    resolved=$(realpath -- "$project/$relative") || fail "Missing project input: $relative"
+    [[ "$resolved" == "$project/"* && -f "$resolved" ]] ||
+        fail "Project input must be a file inside the project: $relative"
+    mkdir -p -- "$stage/project/$(dirname -- "$relative")"
+    cp -- "$resolved" "$stage/project/$relative"
+}
+
+copy_input plcidf.json
+manifest="$stage/project/plcidf.json"
+[[ $(plutil -extract profile_id raw -expect string -o - -- "$manifest") == open-linux ]] ||
+    fail 'This command requires an open-linux project.'
+source_file=$(plutil -extract source raw -expect string -o - -- "$manifest") ||
+    fail 'The manifest needs a relative ST source path.'
+case "/$source_file/" in
+    //*|*/../*) fail 'Use a project-relative ST source path without parent components.' ;;
+esac
+copy_input "$source_file"
+copy_input scenarios.json
+mkdir -p -- "$stage/sdk/src"
+cp -R -- "$sdk/src/plc_idf" "$stage/sdk/src/"
+cp -- "$sdk/tools/bootstrap_open_linux.py" "$sdk/tools/verify-macos-guest.sh" "$stage/"
+
+mkdir -p -- "$support"
+deadline=$((SECONDS + 1200))
+until /usr/bin/shlock -p "$$" -f "$support/setup.lock"; do
+    (( SECONDS < deadline )) || fail 'Timed out waiting for another PLC-IDF setup.'
+    sleep 1
+done
+locked=true
+
+# Keep a verified portable copy when Lima is absent from PATH. The hashes
+# below are the published checksums for the two macOS archives in release v2.3.0.
+lima=$(command -v limactl || true)
+if [[ -z "$lima" ]]; then
+    version=2.3.0
+    arch=$(uname -m)
+    case "$arch" in
+        arm64) digest=b7af444bd8f91d3c307477e562f2cf3bd7595d62b9429185e4fa841563578cfc ;;
+        x86_64) digest=d58bc7d6b8158d638720d8c8fdb17eb58527dfead6a29a5b60f48a35ee4a65a6 ;;
+        *) fail "Unsupported Mac architecture: $arch" ;;
+    esac
+    lima_root="$support/lima-$version"
+    lima="$lima_root/bin/limactl"
+    if [[ ! -x "$lima" ]]; then
+        archive="lima-$version-Darwin-$arch.tar.gz"
+        lima_stage=$(mktemp -d "$support/lima-install.XXXXXXXX")
+        printf 'Installing Lima %s for PLC-IDF\n' "$version" >&2
+        curl --fail --silent --show-error --location --retry 2 --max-time 300 \
+            "https://github.com/lima-vm/lima/releases/download/v$version/$archive" -o "$lima_stage/$archive"
+        printf '%s  %s\n' "$digest" "$lima_stage/$archive" | shasum -a 256 -c >&2
+        mkdir -- "$lima_stage/unpacked"
+        tar -xzf "$lima_stage/$archive" -C "$lima_stage/unpacked"
+        [[ -x "$lima_stage/unpacked/bin/limactl" && ! -e "$lima_root" ]] ||
+            fail "Cannot publish Lima to $lima_root"
+        mv -- "$lima_stage/unpacked" "$lima_root"
+    fi
+fi
+
+instance=plcidf-verify
+if [[ -f "$lima_home/$instance/lima.yaml" ]]; then
+    "$lima" start --tty=false --timeout=15m "$instance" >&2
+else
+    "$lima" start --tty=false --timeout=15m --name="$instance" --vm-type=vz \
+        --mount-none --containerd=none --set '.ssh.loadDotSSHPubKeys = false' \
+        template:ubuntu-24.04 >&2
+fi
+rm -f -- "$support/setup.lock"
+locked=false
+
+COPYFILE_DISABLE=1 tar -C "$stage" --exclude __pycache__ -cf - \
+    sdk project bootstrap_open_linux.py verify-macos-guest.sh |
+    "$lima" shell --tty=false --workdir /tmp "$instance" -- bash -c '
+        set -euo pipefail
+        runs="$HOME/.plcidf/macos/runs"
+        mkdir -p "$runs"
+        run=$(mktemp -d "$runs/run.XXXXXXXX")
+        tar -xf - -C "$run"
+        exec bash "$run/verify-macos-guest.sh" "$run"
+    '
