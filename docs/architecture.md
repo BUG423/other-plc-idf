@@ -119,7 +119,7 @@ schema3 操作默认只预览请求，不导入项目代码。添加 `--execute`
 
 ## 本地项目的构建与运行
 
-下面的流程在 Linux 本机编译与运行，不访问 PLC。先按根 README 安装工具链，项目路径和记录路径使用绝对路径。
+下面的流程在 Linux 或 macOS 本机编译与运行，不访问 PLC，也不使用任何厂商软件。先按根 README 安装工具链，项目路径和记录路径使用绝对路径。两个平台的命令、清单字段和记录结构相同；构建产物绑定宿主的操作系统与架构，Linux 产物是 ELF、macOS 产物是 Mach-O，跨平台不能互相下装。
 
 ```bash
 plcidf init /tmp/counter_demo --json

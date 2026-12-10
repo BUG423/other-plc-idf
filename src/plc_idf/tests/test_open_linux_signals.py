@@ -2,7 +2,6 @@
 from __future__ import annotations
 import json
 import math
-import os
 from pathlib import Path
 import time
 
@@ -83,17 +82,10 @@ def test_comments_and_literal_words_do_not_create_fake_resources():
     _profile(source, 20, SIGNALS)
 
 
-@pytest.fixture(scope="module")
-def toolchain():
-    path = os.environ.get("PLCIDF_OPEN_LINUX_TOOLCHAIN")
-    if not path:
-        pytest.skip("real typed ST execution requires PLCIDF_OPEN_LINUX_TOOLCHAIN")
-    return Path(path)
-
-
 @pytest.fixture
-def backend(toolchain, tmp_path):
-    return OpenLinuxBackend(toolchain, tmp_path / "state")
+def backend(real_toolchain, tmp_path):
+    """Real compiler, isolated runtime state; skips when none is installed."""
+    return OpenLinuxBackend(real_toolchain, tmp_path / "state")
 
 
 def build_release(backend, tmp_path, source=SOURCE, signals=SIGNALS):

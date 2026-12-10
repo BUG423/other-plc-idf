@@ -1,4 +1,4 @@
-"""Process-held WSL leases for cooperating PLC-IDF commands.
+"""Process-held leases for cooperating PLC-IDF commands (Linux, macOS, WSL).
 
 The kernel lock, rather than a PID or an age threshold, owns the lease. Files
 remain in place after release: unlinking a lock file would let two processes
@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import time
 import uuid
 from contextlib import ExitStack
@@ -28,6 +29,28 @@ class LeaseError(RuntimeError):
 
 class LeaseBusy(LeaseError):
     """Another process currently holds this resource."""
+
+
+def _boot_identity() -> str | None:
+    """Best-effort boot identity for the lease record, or None.
+
+    Linux exposes a random boot UUID per boot. macOS has no equivalent file, so
+    the kernel boot time is used instead: it is stable for one boot and differs
+    after a reboot, which is all the recovered-lease record needs. The value is
+    informational; the flock, not this string, decides ownership.
+    """
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        pass
+    try:
+        out = subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True,
+                             text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode == 0 and out.stdout.strip():
+        return "darwin-kern.boottime:" + out.stdout.strip()
+    return None
 
 
 def default_lease_directory() -> Path:
@@ -89,10 +112,7 @@ class ResourceLease:
                             hashlib.sha256(previous_text.encode()).hexdigest()}
             recovered = bool(previous_text and (not isinstance(previous, dict)
                                                or previous.get("state") != "released"))
-            try:
-                boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-            except OSError:
-                boot_id = None
+            boot_id = _boot_identity()
             self._fh = fh
             self.record = {"schema_version": 1, "resource": self.resource,
                            "state": "held", "pid": os.getpid(), "boot_id": boot_id,

@@ -1,6 +1,6 @@
 """Public ST project CLI: check, build, flash, run and observe one application.
 
-The built-in target is a local Linux MatIEC runtime. Device implementations
+The built-in target is a local Linux/macOS MatIEC runtime. Device implementations
 belong to external applications through schema3 project adapters. A preview
 never imports an adapter; explicit execution is bounded and never retried.
 Neither local executables nor graphical exports are device firmware.
@@ -260,7 +260,10 @@ def _cmd_toolchain(args, cfg):
         argv = [sys.executable, str(script), "--directory", str(_open_paths(args)[0])]
         if args.local_autotools:
             argv.append("--local-autotools")
-        completed = subprocess.run(argv, capture_output=True, text=True, timeout=600)
+        # A first install may compile pinned GNU build tools as well as MatIEC on
+        # a host without them (stock macOS), so the deadline is generous; later
+        # runs reuse the verified cache and return immediately.
+        completed = subprocess.run(argv, capture_output=True, text=True, timeout=3600)
         if completed.returncode:
             return _emit(args, {"ok": False, "status": "failed", "stdout": completed.stdout,
                                "stderr": completed.stderr}, target="open-linux")

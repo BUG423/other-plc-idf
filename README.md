@@ -1,12 +1,12 @@
 # ⚡ PLC-IDF
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20WSL2-orange?logo=linux&logoColor=white)](https://www.kernel.org/)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS%20%7C%20WSL2-orange?logo=linux&logoColor=white)](https://www.kernel.org/)
 [![ST](https://img.shields.io/badge/Language-Structured%20Text-blue)](docs/architecture.md)
 [![CI](https://github.com/BUG423/other-plc-idf/actions/workflows/software-tests.yml/badge.svg?branch=main)](https://github.com/BUG423/other-plc-idf/actions/workflows/software-tests.yml)
 [![License](https://img.shields.io/badge/License-PolyForm--Noncommercial--1.0.0-red)](LICENSE)
 
-参考 ESP-IDF 的 PLC 开发框架，在 Linux / WSL 中统一组织 ST 编写、项目检查、构建、下装和运行监控。
+参考 ESP-IDF 的 PLC 开发框架，在 Linux / macOS / WSL 中用对话完成 ST 编写、项目检查、构建、下装和运行监控，不依赖任何 PLC 厂商软件。
 
 ---
 
@@ -16,7 +16,7 @@
 flowchart LR
     DEV[开发者 / 终端 AI] --> APP[独立应用项目\nST + 项目清单 + 需求场景]
     APP --> CLI[plcidf CLI]
-    CLI --> LOCAL[内置 open-linux\nMatIEC → C → GCC]
+    CLI --> LOCAL[内置 open-linux\nMatIEC → C → gcc/clang]
     LOCAL --> RUN[本地扫描运行时]
     CLI --> ADAPTER[项目自己的目标适配器]
     ADAPTER --> DEVICE[目标 PLC\n编译 / 下装 / 监控]
@@ -35,7 +35,7 @@ flowchart LR
 | --- | --- |
 | 统一命令 | `init`、`check`、`build`、`flash`、`run`、`stop`、`monitor`、`doctor` |
 | 独立应用 | 一个项目一个根目录，使用 `plcidf.json` 声明源码、任务和目标 |
-| 本地 ST 执行 | 固定版本 MatIEC 编译器和 Linux 扫描运行时 |
+| 本地 ST 执行 | 固定版本 MatIEC 编译器，Linux / macOS 原生扫描运行时 |
 | 需求验收 | `verify` 编译并执行逐扫描输入与预期输出场景 |
 | 目标扩展 | schema3 项目适配器提供设备自己的构建、下装和监控实现 |
 | 图形表达 | Boolean ST 子集导出梯形图 SVG、PLCopen XML 和结构 JSON |
@@ -47,7 +47,7 @@ flowchart LR
 
 ### 安装 SDK
 
-以下是 Linux／WSL 的安装方式，需要 Python 3.12 或更新版本。本地 ST 编译另需 GCC、Autoconf、Automake、Bison 和 Flex。
+需要 Python 3.12 或更新版本。Linux／WSL 与 macOS 使用同一套命令。
 
 ```bash
 git clone --branch main https://github.com/BUG423/other-plc-idf.git
@@ -56,32 +56,31 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
 export PLC_IDF_PATH="$PWD"
-```
-
-Ubuntu / Debian 的编译依赖可通过以下命令安装：
-
-```bash
-sudo apt-get install build-essential autoconf automake bison flex
-plcidf toolchain --install --local-autotools --json
+plcidf toolchain --install --json
 ```
 
 `PLC_IDF_PATH` 指向 SDK checkout。应用放在独立的 `projects/<项目名>/` 下，该目录整体被 Git 忽略；也可使用仓库外路径。安装后的 `plcidf` 可直接操作这些项目，无需复制 SDK 源码。
 
-### 在 Mac 上一条命令验证 ST
+`toolchain --install` 只写入两个私有位置：`~/.cache/plcidf/matiec`（工具链缓存，可用 `PLCIDF_OPEN_LINUX_TOOLCHAIN` 覆盖）和工程内的 `.plcidf/runtime`（构建、部署与运行记录）。它先检查宿主的构建工具，缺少时自行补足，从不安装到系统路径、不修改系统包：
 
-在 SDK checkout 根目录运行：
+* Linux／WSL：缺少 Autoconf／Automake 时，`--local-autotools` 从 Ubuntu 包中解出到缓存目录；不加该参数则从固定校验和的 GNU 源码包构建。
+* macOS：无需虚拟机、无需 Homebrew。Xcode Command Line Tools 提供 clang、make、flex 和 Perl；系统自带的 `bison 2.3` 无法解析 MatIEC 的语法文件，因此一旦检测到 autotools 缺失或 bison 版本不足，就从固定校验和的 GNU 压缩包在缓存目录内构建 m4、Autoconf、Automake 和 Bison。
+
+首次运行需要编译上游源码，耗时数分钟；之后复用已校验的工具链。`plcidf doctor --json` 会报告主机平台、工具链来源和每个操作是否可用。
+
+### 在 macOS 上原生验证 ST
+
+macOS 上整条链路是原生进程，不需要虚拟机，也不需要 MATLAB、Simulink、TIA 或任何厂商运行时。SDK checkout 内还提供一条命令完成「补工具链 → 编译 → 执行场景」：
 
 ```bash
 ./tools/verify-macos examples/open_linux/motor
 ```
 
-将路径换成自己的 `open-linux` 工程即可。命令使用 Lima 启动专用的 Ubuntu 虚拟机，首次运行下载缺少的工具，后续复用虚拟机磁盘和已校验的 MatIEC。Mac 重启或虚拟机关机后再次运行同一条命令即可。已有 Lima 可通过 `PATH` 使用，否则命令下载并校验固定版本。
+将路径换成自己的 `open-linux` 工程即可；`PLCIDF_OPEN_LINUX_TOOLCHAIN` 可指定已有的工具链目录，此时只校验不重建。手工分步执行时用的仍是下一节的同一组命令，平台之间没有额外开关。
 
-命令将项目清单、ST 源码和 `scenarios.json` 交给本机虚拟机，直接运行 `plcidf verify`，在标准输出返回 JSON 并保留验证的退出状态。报告中的构建产物和扫描记录路径位于虚拟机内。可以用 `limactl stop plcidf-verify` 关闭虚拟机，工具链和报告仍保留在虚拟机磁盘上。如果命令为你安装了 Lima，使用它的完整路径：
+`verify` 在 macOS 上同样编译并执行真实 ST：MatIEC 生成 C，Apple clang 编成 Mach-O 可执行文件，扫描运行时用 `nanosleep` 对齐绝对截止时间。构建、部署和运行记录会写明主机操作系统、架构、实际编译器和可执行格式，因此 Linux 上构建的产物不会在 macOS 上被误用，反之亦然。
 
-```bash
-"${LIMA_HOME:-$HOME/.lima}/_plcidf/lima-2.3.0/bin/limactl" stop plcidf-verify
-```
+macOS 与 Linux 的差异只体现在宿主机机制上，不影响命令语义：进程身份用 `libproc`／`sysctl(KERN_PROCARGS2)` 读取而不是 `/proc`；停止改用「重新校验身份后 `kill(2)`」而不是 pidfd；执行前把带哈希的可执行文件复制到 0700 目录再执行，因为 macOS 不允许对 `/dev/fd/N` 取执行权限；新复制的 Mach-O 首次执行要先经系统校验（实测 140–160 ms，并发时可达 2.6 s），因此运行时先做一次不带扫描的启动探测，把这段延迟移出采样窗口。
 
 ### 创建、修改并验证 ST
 
@@ -124,15 +123,15 @@ plcidf model inspect /path/to/model.slx --json
 python -m pip install -r requirements-ci.txt
 python -m pytest src/plc_idf/tests
 
-# 使用已经安装的真实 MatIEC 编译器执行集成验收。
-export PLCIDF_OPEN_LINUX_TOOLCHAIN="$HOME/.cache/plcidf/matiec"
+# 真实 MatIEC 编译验收：先装好工具链，再跑同一批测试和检查脚本。
+plcidf toolchain --install --json
 python -m pytest src/plc_idf/tests
-python tools/check_open_linux.py --toolchain-dir "$PLCIDF_OPEN_LINUX_TOOLCHAIN"
-python tools/check_ai_workflow.py --toolchain-dir "$PLCIDF_OPEN_LINUX_TOOLCHAIN"
-python tools/check_distribution.py --toolchain-dir "$PLCIDF_OPEN_LINUX_TOOLCHAIN"
+python tools/check_open_linux.py --toolchain-dir "$HOME/.cache/plcidf/matiec"
+python tools/check_ai_workflow.py --toolchain-dir "$HOME/.cache/plcidf/matiec"
+python tools/check_distribution.py --toolchain-dir "$HOME/.cache/plcidf/matiec"
 ```
 
-未指定工具链时，依赖真实编译器的测试会跳过。CI 分别检查公共软件契约、真实本地编译运行，以及 sdist / wheel 在全新环境中的安装使用；不连接现场设备。
+依赖真实编译器的测试默认使用 `plcidf toolchain --install` 写入的 `~/.cache/plcidf/matiec`，`PLCIDF_OPEN_LINUX_TOOLCHAIN` 可指向别的已校验工具链；两处都找不到工具链时这些用例跳过，静态契约测试照常运行。CI 分别检查公共软件契约、真实本地编译运行，以及 sdist / wheel 在全新环境中的安装使用；不连接现场设备。
 
 ## 📚 目录与文档
 

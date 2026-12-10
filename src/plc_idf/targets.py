@@ -40,12 +40,16 @@ class TargetProfile:
 
 _PROFILES = {
     "open-linux": TargetProfile(
-        "open-linux", "Local Linux / MatIEC scan runtime", "MatIEC IEC ST subset",
-        "matiec-gcc", "plcidf-local-scan", "Linux", ("local-filesystem",),
+        "open-linux", "Local Linux or macOS / MatIEC scan runtime", "MatIEC IEC ST subset",
+        # "matiec-gcc" is a versioned compile-target id, not a compiler pin:
+        # the concrete compiler (gcc on Linux, Apple clang on macOS) is recorded
+        # in each build manifest so existing project manifests keep validating.
+        "matiec-gcc", "plcidf-local-scan", "Linux or macOS", ("local-filesystem",),
         ("new", "check", "build", "flash", "run", "stop", "monitor", "verify"),
         ("Local runtime only; no physical I/O provider or remote device deployment",
          "Functional scan execution does not validate hard real-time deadlines",
-         "Local executables are not device firmware")),
+         "Local executables (ELF on Linux, Mach-O on macOS) are not device firmware",
+         "A bundle is bound to the host OS and architecture that built it")),
     "project-adapter": TargetProfile(
         "project-adapter", "Application-owned target component", "Project-defined ST",
         "project-adapter", "project-adapter", "Adapter-defined", ("adapter-defined",),

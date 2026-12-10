@@ -1,9 +1,19 @@
-"""Pinned MatIEC -> C -> real local Linux scan runtime.
+"""Pinned MatIEC -> C -> real local scan runtime (Linux and macOS).
 
 Both profiles use one MAIN/Config0/Res0/scan/instance0: legacy counter-v1 and
 explicit typed scalar signals-v1. Real-time local scans and deterministic input
 replay execute generated code. No physical I/O or industrial timing is claimed.
 No Windows or PLC interfaces are imported or called.
+
+Host support: the same profile id ("open-linux") runs natively on Linux and on
+macOS. The executable is a native local program in both cases: ELF on Linux and
+Mach-O on macOS. Platform differences are confined to process observation
+(`/proc` versus libproc), executable identity (`/proc/<pid>/exe` versus
+`proc_pidpath`), exec-from-opened-inode (`/proc/self/fd/N` is unavailable on
+macOS), signal delivery verification (pidfd is Linux-only) and the C runner's
+absolute sleep (macOS has no `clock_nanosleep`). Every build, release and run
+record carries the observed host platform, so a bundle built on one OS is not
+accepted on the other.
 """
 from __future__ import annotations
 
@@ -32,6 +42,9 @@ SIGNALS_PROFILE = "open-linux-signals-v1"
 BUILD_SCHEMA = "plcidf.open-linux.build.v1"
 RELEASE_SCHEMA = "plcidf.open-linux.release.v1"
 RUN_SCHEMA = "plcidf.open-linux.run.v1"
+SUPPORTED_PLATFORMS = ("Linux", "Darwin")
+MACHO_MAGICS = (b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
+                b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
 
 
 class OpenLinuxError(ValueError):
@@ -146,6 +159,8 @@ RUNNER_C = r'''
 #include <errno.h>
 #include <math.h>
 #include <float.h>
+#include <pthread.h>
+#include <unistd.h>
 #include "iec_std_lib.h"
 #include "accessor.h"
 #include "POUS.h"
@@ -171,6 +186,43 @@ static uint64_t monotonic_ns(void) {
 static struct timespec as_timespec(uint64_t ns) {
     struct timespec ts = { (time_t)(ns / 1000000000ULL), (long)(ns % 1000000000ULL) };
     return ts;
+}
+/* Absolute wait on the monotonic clock. macOS has no clock_nanosleep, so the
+ * remaining interval is recomputed after every EINTR; an arriving signal can
+ * only shorten the wait, never push the deadline past its target. Returns 0 on
+ * success and -1 on an unexpected nanosleep error. */
+static int sleep_until(uint64_t target) {
+    for (;;) {
+        const uint64_t now = monotonic_ns();
+        if (now >= target) return 0;
+        struct timespec nap = as_timespec(target - now);
+        if (nanosleep(&nap, NULL) == 0) return 0;
+        if (errno != EINTR) return -1;
+        if (stopping) return 0;
+    }
+}
+static uint64_t watchdog_deadline_ns = 0;
+/* Whole-process deadline. SIGKILL bounds ST that never returns from a scan, so
+ * it must come from outside the running scan: a detached thread delivers it.
+ * Linux used timer_create(SIGEV_SIGNAL); a thread is the portable equivalent,
+ * because macOS has no POSIX timer that raises a signal. */
+static void *deadline_watchdog(void *unused) {
+    (void)unused;
+    while (sleep_until(watchdog_deadline_ns) == 0 && monotonic_ns() < watchdog_deadline_ns) {}
+    kill(getpid(), SIGKILL);
+    return NULL;
+}
+static int arm_deadline(uint64_t after_ns) {
+    pthread_attr_t attr;
+    pthread_t thread;
+    watchdog_deadline_ns = monotonic_ns() + after_ns;
+    if (pthread_attr_init(&attr)) return -1;
+    if (pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED)) {
+        pthread_attr_destroy(&attr); return -1;
+    }
+    const int started = pthread_create(&thread, &attr, deadline_watchdog, NULL);
+    pthread_attr_destroy(&attr);
+    return started ? -1 : 0;
 }
 static int print_real(double value) {
     if (!isfinite(value)) { printf("null"); return 0; }
@@ -215,13 +267,7 @@ int main(int argc, char **argv) {
     unsigned long frame_count = replay ? strtoul(argv[4], NULL, 10) : 0;
     if (replay && (frame_count == 0 || frame_count > 10000)) return 2;
     // The kernel deadline also bounds ST that never returns from a scan.
-    timer_t deadline_timer;
-    struct sigevent event = {0};
-    event.sigev_notify = SIGEV_SIGNAL; event.sigev_signo = SIGKILL;
-    if (timer_create(CLOCK_MONOTONIC, &event, &deadline_timer)) return 5;
-    struct itimerspec deadline_spec = {0};
-    deadline_spec.it_value = as_timespec((uint64_t)((duration + 1.0) * 1000000000.0));
-    if (timer_settime(deadline_timer, 0, &deadline_spec, NULL)) return 5;
+    if (arm_deadline((uint64_t)((duration + 1.0) * 1000000000.0))) return 5;
     signal(SIGTERM, request_stop); signal(SIGINT, request_stop);
     setvbuf(stdout, NULL, _IOLBF, 0);
     config_init__(); input_init();
@@ -244,10 +290,7 @@ int main(int argc, char **argv) {
     uint64_t next = start, next_sample = start, max_late = 0;
     unsigned long scans = 0;
     while (!stopping && monotonic_ns() - start < duration_ns) {
-        struct timespec wake = as_timespec(next);
-        int ret;
-        while ((ret = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &wake, NULL)) == EINTR && !stopping) {}
-        if (ret && ret != EINTR) return 4;
+        if (sleep_until(next)) return 4;
         if (stopping) break;
         const uint64_t now = monotonic_ns();
         if (now - start >= duration_ns) break;
@@ -396,8 +439,37 @@ def _validate_sample(sample, record, *, scan_count=None):
     return sample
 
 
+def _host_os():
+    """Observed host platform name recorded in build/release/run identities."""
+    return platform.system().lower()
+
+
+def _darwin():
+    from plc_idf.backends import darwin_proc
+    return darwin_proc
+
+
+def _cc():
+    """Return the C compiler command used for the local runtime build, or None.
+
+    An explicit CC wins; otherwise gcc, cc and clang are tried in that order.
+    On macOS /usr/bin/gcc is Apple clang, and the recorded version string is
+    the compiler's own, so the build record never claims GNU GCC on Darwin.
+    """
+    for name in (os.environ.get("CC"), "gcc", "cc", "clang"):
+        if name and shutil.which(name):
+            return name
+    return None
+
+
 def _process(pid):
-    """Observe Linux process starttime, state and argv without sending signals."""
+    """Observe process start time, state and argv without sending signals.
+
+    Linux reads /proc/<pid>/{stat,cmdline}; macOS reads libproc and sysctl.
+    Both return None when the process cannot be observed.
+    """
+    if platform.system() == "Darwin":
+        return _darwin().observe(pid)
     try:
         raw = Path(f"/proc/{int(pid)}/stat").read_text()
         fields = raw[raw.rfind(")") + 2:].split()
@@ -408,6 +480,103 @@ def _process(pid):
         return None
 
 
+def _executable_path(pid):
+    """Return the observable executable path of a live process, or None."""
+    if platform.system() == "Darwin":
+        return _darwin().executable_path(pid)
+    return f"/proc/{int(pid)}/exe"
+
+
+def _executable_digest(pid):
+    """Hash the executable the live process is running, or raise OSError."""
+    path = _executable_path(pid)
+    if not path:
+        raise OSError(f"executable of process {pid} is not observable")
+    return _sha(Path(path))
+
+
+def _executable_magic_ok(binary):
+    """Accept the host's real executable format: ELF on Linux, Mach-O on macOS."""
+    header = Path(binary).read_bytes()[:4]
+    if platform.system() == "Darwin":
+        return header in MACHO_MAGICS
+    return header == b"\x7fELF"
+
+
+def _stage_executable(binary, binary_hash, destination):
+    """Place the verified bytes at a private path and re-hash what will run.
+
+    Linux can exec the already-hashed inode through `/proc/self/fd/N`. macOS
+    refuses to exec an inherited descriptor (`/dev/fd/3` -> EACCES), so the
+    bytes are copied into `destination.parent`, which this function restricts
+    to mode 0700, and the copy is created with O_EXCL|O_NOFOLLOW under mode
+    0500. Only that private path is executed, and its digest is compared with
+    the manifest hash before execve, so a pathname swap between verification
+    and execution is refused instead of executed.
+
+    Returns the staged path. Raises OpenLinuxError when the bytes read differ
+    from `binary_hash`; no process is started in that case.
+    """
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(destination.parent, 0o700)
+    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
+    digest = hashlib.sha256()
+    try:
+        target = os.fdopen(fd, "wb", closefd=True)
+    except BaseException:
+        os.close(fd)
+        destination.unlink(missing_ok=True)
+        raise
+    try:
+        with binary.open("rb") as source, target:
+            for chunk in iter(lambda: source.read(1 << 20), b""):
+                digest.update(chunk)
+                target.write(chunk)
+            target.flush()
+            os.fsync(target.fileno())
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
+    if digest.hexdigest() != binary_hash:
+        destination.unlink(missing_ok=True)
+        raise OpenLinuxError("opened executable differs from manifest")
+    return destination
+
+
+def _prewarm_executable(destination, timeout_s=30):
+    """Execute a freshly staged copy once before the sampled window opens.
+
+    A newly written Mach-O is validated by the platform's code-signing service
+    on its first exec; the same measurement on Linux shows no such delay. That
+    validation happens in the child before `main`, so it competes with sampling
+    while looking like a runtime that never started: the run record is already
+    written and the process is observable, but no sample can appear yet.
+    Measured on macOS 27.2.1 arm64, the first exec of a copy took 140-160 ms
+    normally and 1.2-1.9 s while other copies were being validated, which is
+    long enough to exhaust the 2 s first-sample window.
+
+    The staged copy is launched with an argument count that the runner rejects
+    with exit status 2 before it configures the toolchain, reads inputs or runs
+    a scan, so this call cannot produce control output or touch a physical
+    device. It only moves first-exec validation out of the timed window and
+    confirms the copy starts. Raises OpenLinuxError when the copy does not
+    start within `timeout_s` or does not answer with the expected status.
+    """
+    try:
+        done = subprocess.run([str(destination), "0" * 32],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=timeout_s,
+                              start_new_session=True)
+    except subprocess.TimeoutExpired:
+        raise OpenLinuxError(
+            f"staged runtime did not start within {timeout_s} s") from None
+    if done.returncode != 2:
+        raise OpenLinuxError(
+            "staged runtime rejected its launch probe unexpectedly: exit status "
+            + str(done.returncode))
+
+
 class OpenLinuxBackend:
     name = "open_linux"
 
@@ -415,8 +584,10 @@ class OpenLinuxBackend:
         self.toolchain_dir = Path(toolchain_dir).expanduser().resolve()
         self.state_dir = Path(state_dir).expanduser().resolve()
         self._children = {}
-        if platform.system() != "Linux":
-            raise OpenLinuxError("the local scan runtime requires Linux")
+        if platform.system() not in SUPPORTED_PLATFORMS:
+            raise OpenLinuxError(
+                "the local scan runtime requires Linux or macOS; observed "
+                + platform.system())
 
     def install(self):
         """Read-only validation of a toolchain created by bootstrap_open_linux.py."""
@@ -434,8 +605,8 @@ class OpenLinuxBackend:
             for path, digest in libraries.items():
                 if not isinstance(path, str) or not path.startswith("lib/") or not isinstance(digest, str) or _sha(_inside(root, path)) != digest:
                     raise OpenLinuxError("toolchain library hash mismatch: " + path)
-            if not shutil.which("gcc"):
-                raise OpenLinuxError("gcc is unavailable")
+            if not _cc():
+                raise OpenLinuxError("no C compiler is available (tried gcc, cc, clang)")
         except (OpenLinuxError, OSError) as exc:
             return {"ok": False, "status": "unavailable", "error": str(exc),
                     "toolchain_dir": str(root)}
@@ -483,25 +654,33 @@ class OpenLinuxBackend:
         _check_fields(generated_names["pous.h"].read_text(), profile, normalized_signals)
         runner_template = _render_runner(profile, normalized_signals)
         runner_hash = hashlib.sha256(runner_template.encode()).hexdigest()
-        gcc_version = subprocess.run(["gcc", "--version"], capture_output=True, text=True, check=True).stdout.splitlines()[0]
+        cc = _cc()
+        if not cc:
+            raise OpenLinuxError("no C compiler is available (tried gcc, cc, clang)")
+        cc_record = {"command": cc,
+                     "version": subprocess.run([cc, "--version"], capture_output=True,
+                                               text=True, check=True).stdout.splitlines()[0]}
+        # Host platform is part of the program identity: identical machine
+        # architectures (x86_64/arm64) must not collide across Linux and macOS.
         program_hash = _digest({"source_sha256": source_hash, "profile": profile, "signals": normalized_signals, "cycle_ms": cycle_ms,
                                 "toolchain_hash": installed["toolchain_hash"], "runner_sha256": runner_hash,
-                                "gcc_version": gcc_version, "machine": platform.machine()})
+                                "compiler": cc_record, "platform": platform.system(),
+                                "machine": platform.machine()})
         runner = runner_template.replace("@PROGRAM_HASH@", program_hash).replace("@SOURCE_HASH@", source_hash)
         (root / "runner.c").write_text(runner)
-        command_c = ["gcc", "-std=c11", "-O2", "-I", str(self.toolchain_dir / "lib/C"),
+        command_c = [cc, "-std=c11", "-O2", "-pthread", "-I", str(self.toolchain_dir / "lib/C"),
                      "-I", str(generated), str(config_path), str(resource_path),
                      str(root / "runner.c"), "-lm", "-o", str(root / "plc_runtime")]
         compile_inputs = [source_path, root / "runner.c", *sorted(path for path in generated.iterdir() if path.is_file())]
         compile_snapshot = {path.relative_to(root).as_posix(): _sha(path) for path in compile_inputs}
         result_c = subprocess.run(command_c, capture_output=True, text=True, timeout=60, cwd=root)
-        (root / "gcc.log").write_text(result_c.stdout + result_c.stderr)
+        (root / "cc.log").write_text(result_c.stdout + result_c.stderr)
         if result_c.returncode:
-            return {"ok": False, "status": "failed", "stage": "gcc", "returncode": result_c.returncode,
+            return {"ok": False, "status": "failed", "stage": "cc", "returncode": result_c.returncode,
                     "diagnostics": result_c.stdout + result_c.stderr, "build_dir": str(root)}
         after_snapshot = {path.relative_to(root).as_posix(): _sha(path) for path in compile_inputs}
         if compile_snapshot != after_snapshot or _sha(source_path) != source_hash:
-            raise OpenLinuxError("compiler source or generated inputs changed during GCC build")
+            raise OpenLinuxError("compiler source or generated inputs changed during the C build")
         final_toolchain = self.install()
         if not final_toolchain["ok"] or final_toolchain["toolchain_hash"] != installed["toolchain_hash"]:
             raise OpenLinuxError("toolchain changed during build")
@@ -512,8 +691,10 @@ class OpenLinuxBackend:
         manifest = {"schema": BUILD_SCHEMA, "profile": profile, "status": "verified",
                     "created_at": datetime.now(timezone.utc).isoformat(), "program_hash": program_hash,
                     "source_sha256": source_hash, "source": "source.st", "executable": "plc_runtime",
-                    "target": {"os": "linux", "architecture": platform.machine(), "physical_io": False},
-                    "cycle_ms": cycle_ms, "toolchain": installed, "gcc_version": gcc_version,
+                    "target": {"os": _host_os(), "platform": platform.system(),
+                               "architecture": platform.machine(), "physical_io": False},
+                    "cycle_ms": cycle_ms, "toolchain": installed,
+                    "compiler": cc_record, "executable_format": "macho" if platform.system() == "Darwin" else "elf",
                     "commands": [command, command_c], "artifacts": artifacts,
                     "observation": {"program": "MAIN", "instance": "RES0__INSTANCE0", "counter_type": "DINT", "heartbeat_type": "BOOL"}}
         manifest["runtime"] = {"sample_schema": 2, "replay": True, "input_protocol": "plcidf.scalar-frames.v1"}
@@ -549,8 +730,16 @@ class OpenLinuxBackend:
         if manifest.get("build_hash") != _digest({k: v for k, v in manifest.items() if k != "build_hash"}):
             raise OpenLinuxError("build manifest integrity mismatch")
         target = manifest.get("target")
-        if not isinstance(target, dict) or manifest.get("status") != "verified" or target.get("os") != "linux" or target.get("architecture") != platform.machine():
-            raise OpenLinuxError("unverified or incompatible build target")
+        # Host platform and architecture are both part of the accepted identity:
+        # a Linux bundle is never executed on macOS even on the same architecture.
+        if (not isinstance(target, dict) or manifest.get("status") != "verified"
+                or target.get("os") != _host_os()
+                or target.get("architecture") != platform.machine()):
+            raise OpenLinuxError(
+                "unverified or incompatible build target; bundle is "
+                f"{target.get('os') if isinstance(target, dict) else None}/"
+                f"{target.get('architecture') if isinstance(target, dict) else None}, host is "
+                f"{_host_os()}/{platform.machine()}")
         if not isinstance(manifest.get("program_hash"), str) or not re.fullmatch(r"[a-f0-9]{64}", manifest["program_hash"]):
             raise OpenLinuxError("missing or invalid program identity")
         if manifest.get("source") != "source.st" or manifest.get("executable") != "plc_runtime":
@@ -583,8 +772,9 @@ class OpenLinuxBackend:
                 raise OpenLinuxError("typed runtime requires its generated MAIN type metadata")
             _check_fields((path.parent / "generated/POUS.h").read_text(), manifest["profile"], contract)
         binary = path.parent / "plc_runtime"
-        if not os.access(binary, os.X_OK) or binary.read_bytes()[:4] != b"\x7fELF":
-            raise OpenLinuxError("bundle executable is not an executable ELF")
+        if not os.access(binary, os.X_OK) or not _executable_magic_ok(binary):
+            expected = "Mach-O" if platform.system() == "Darwin" else "ELF"
+            raise OpenLinuxError(f"bundle executable is not an executable {expected}")
         return manifest, binary
 
     def deploy(self, manifest_path, execute=False):
@@ -651,24 +841,20 @@ class OpenLinuxBackend:
         binary_hash = next(item["sha256"] for item in build["artifacts"] if item["path"] == "plc_runtime")
         if _sha(binary) != binary_hash:
             raise OpenLinuxError("executable changed after manifest verification")
-        argv = [str(binary), run_id, binary_hash, str(float(duration_s)), str(sample_interval_ms)]
         sample_schema = _runtime_metadata(build)["sample_schema"]
-        if sample_schema >= 2:
-            argv.append(build["build_hash"])
         with self._lock():
-            # Execute the same opened inode whose bytes were just checked. This
-            # also avoids a pathname swap between validation and execve.
-            executable_fd = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW)
-            try:
-                with os.fdopen(os.dup(executable_fd), "rb") as checked:
-                    if hashlib.sha256(checked.read()).hexdigest() != binary_hash:
-                        raise OpenLinuxError("opened executable differs from manifest")
-                with (root / "samples.jsonl").open("wb") as out, (root / "stderr.txt").open("wb") as err:
-                    proc = subprocess.Popen(argv, executable=f"/proc/self/fd/{executable_fd}",
-                                            pass_fds=(executable_fd,), stdout=out, stderr=err,
-                                            cwd=root, start_new_session=True)
-            finally:
-                os.close(executable_fd)
+            # Execute a private copy whose bytes were hashed while copying. The
+            # staged path cannot be swapped by another process (0700 directory,
+            # O_EXCL creation), which replaces Linux' exec-from-inode trick with
+            # an approach that also works on macOS.
+            staged = _stage_executable(binary, binary_hash, root / "plc_runtime")
+            _prewarm_executable(staged)
+            argv = [str(staged), run_id, binary_hash, str(float(duration_s)), str(sample_interval_ms)]
+            if sample_schema >= 2:
+                argv.append(build["build_hash"])
+            with (root / "samples.jsonl").open("wb") as out, (root / "stderr.txt").open("wb") as err:
+                proc = subprocess.Popen(argv, stdout=out, stderr=err,
+                                        cwd=root, start_new_session=True)
             self._children[proc.pid] = proc
             observed = _process(proc.pid)
             if not observed:
@@ -679,6 +865,19 @@ class OpenLinuxBackend:
                     proc.kill()
                     proc.wait(timeout=2)
                 raise OpenLinuxError("could not observe newly started runtime process")
+            if observed["argv"] != argv:
+                proc.kill()
+                proc.wait(timeout=3)
+                raise OpenLinuxError("started runtime argv differs from the verified launch vector")
+            try:
+                if _executable_digest(proc.pid) != binary_hash:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                    raise OpenLinuxError("running executable differs from the verified bytes")
+            except OSError:
+                proc.kill()
+                proc.wait(timeout=3)
+                raise OpenLinuxError("could not verify the running executable identity")
             record = {"schema": RUN_SCHEMA, "run_id": run_id, "pid": proc.pid,
                       "start_ticks": observed["start_ticks"], "argv": argv,
                       "program_hash": build["program_hash"], "source_sha256": build["source_sha256"],
@@ -776,21 +975,15 @@ class OpenLinuxBackend:
                   "release_manifest": str(release_path), "created_at": datetime.now(timezone.utc).isoformat()}
         record["record_hash"] = _digest(record)
         _write_json(root / "replay.json", record)
-        argv = [str(binary), run_id, binary_hash, "--replay", str(len(frames)),
-                str(float(timeout_s)), build["build_hash"]]
         started, timed_out = time.monotonic(), False
         with self._lock():
-            executable_fd = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW)
-            try:
-                with os.fdopen(os.dup(executable_fd), "rb") as checked:
-                    if hashlib.sha256(checked.read()).hexdigest() != binary_hash:
-                        raise OpenLinuxError("opened executable differs from replay manifest")
-                with input_path.open("rb") as inputs, samples_path.open("wb") as out, (root / "stderr.txt").open("wb") as err:
-                    proc = subprocess.Popen(argv, executable=f"/proc/self/fd/{executable_fd}",
-                                            pass_fds=(executable_fd,), stdin=inputs, stdout=out,
-                                            stderr=err, cwd=root, start_new_session=True)
-            finally:
-                os.close(executable_fd)
+            staged = _stage_executable(binary, binary_hash, root / "plc_runtime")
+            _prewarm_executable(staged)
+            argv = [str(staged), run_id, binary_hash, "--replay", str(len(frames)),
+                    str(float(timeout_s)), build["build_hash"]]
+            with input_path.open("rb") as inputs, samples_path.open("wb") as out, (root / "stderr.txt").open("wb") as err:
+                proc = subprocess.Popen(argv, stdin=inputs, stdout=out, stderr=err,
+                                        cwd=root, start_new_session=True)
         try:
             proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
@@ -864,7 +1057,7 @@ class OpenLinuxBackend:
         match = bool(process and process["start_ticks"] == record["start_ticks"] and process["argv"] == record["argv"] and process["state"] != "Z")
         if match:
             try:
-                match = _sha(Path(f"/proc/{record['pid']}/exe")) == record["binary_sha256"]
+                match = _executable_digest(record["pid"]) == record["binary_sha256"]
             except OSError:
                 match = False
         sample, sample_error = None, None
@@ -922,7 +1115,8 @@ class OpenLinuxBackend:
                             "bundle_integrity": bundle_integrity,
                             "freshness": "terminal-historical" if terminal else "stale" if stale else "current" if match and sample else "unverified",
                             "execution": "actual-matiec-generated-code" if sample else "unverified",
-                            "timing": "observed-local-linux-not-hard-realtime", "physical_io": "not-provided"},
+                            "timing": f"observed-local-{_host_os()}-not-hard-realtime",
+                            "physical_io": "not-provided"},
                 "samples_path": str(root / "samples.jsonl")}
 
     def stop(self, run_id):
@@ -935,21 +1129,41 @@ class OpenLinuxBackend:
                     return {**current, "already_exited": True}
                 return {**current, "ok": False, "status": "identity-mismatch-or-exited",
                         "error": "no signal sent: process identity is not verified"}
-            # pidfd ties the signal to this process, closing PID reuse between
-            # /proc validation and signal delivery (Linux/Python support required).
-            if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
-                raise OpenLinuxError("verified stop requires Linux pidfd support")
-            try:
-                fd = os.pidfd_open(record["pid"])
-            except ProcessLookupError:
-                return self.monitor(run_id)
-            try:
+            # Linux: pidfd ties the signal to this process, closing PID reuse
+            # between /proc validation and signal delivery.
+            # macOS: no pidfd equivalent exists, so identity (start time, argv,
+            # executable digest) is re-read immediately before kill(2). A PID
+            # reuse in that final window cannot be ruled out by the kernel; the
+            # remaining window is a few syscalls between re-check and delivery,
+            # and a mismatch detected here still sends no signal.
+            if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+                try:
+                    fd = os.pidfd_open(record["pid"])
+                except ProcessLookupError:
+                    return self.monitor(run_id)
+                try:
+                    again = _process(record["pid"])
+                    if not again or again["start_ticks"] != record["start_ticks"] or again["argv"] != record["argv"]:
+                        raise OpenLinuxError("process identity changed before stop; no signal sent")
+                    signal.pidfd_send_signal(fd, signal.SIGTERM)
+                finally:
+                    os.close(fd)
+            else:
                 again = _process(record["pid"])
                 if not again or again["start_ticks"] != record["start_ticks"] or again["argv"] != record["argv"]:
                     raise OpenLinuxError("process identity changed before stop; no signal sent")
-                signal.pidfd_send_signal(fd, signal.SIGTERM)
-            finally:
-                os.close(fd)
+                try:
+                    digest = _executable_digest(record["pid"])
+                except OSError:
+                    # The process became unobservable between the two checks,
+                    # so it has already gone: report what monitor now sees.
+                    return self.monitor(run_id)
+                if digest != record["binary_sha256"]:
+                    raise OpenLinuxError("running executable changed before stop; no signal sent")
+                try:
+                    os.kill(record["pid"], signal.SIGTERM)
+                except ProcessLookupError:
+                    return self.monitor(run_id)
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             current = self.monitor(run_id)

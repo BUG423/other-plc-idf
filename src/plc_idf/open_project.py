@@ -1,4 +1,4 @@
-"""A versioned, memory-only ST project for the local Linux runtime.
+"""A versioned, memory-only ST project for the local Linux/macOS runtime.
 
 Checking validates the project contract and required structure. MatIEC remains
 the actual ST compiler; this is deliberately not another language parser.
@@ -35,7 +35,7 @@ An expectation is an acceptance requirement: change it only when the user's
 requirement changes and explain that change. Never weaken or rewrite expectations
 merely to make a failed implementation pass.
 
-This target is a local Linux memory-only runtime. Report results as local-only;
+This target is a local Linux/macOS memory-only runtime. Report results as local-only;
 do not switch targets or operate hardware without an explicitly selected
 target and task. No independent chat UI or AI-provider API is required.
 
@@ -128,8 +128,9 @@ def create_open_project(path: str | Path, *, name: str | None = None,
         (root / "README.md").write_text(readme, encoding="utf-8")
     else:
         (root / "README.md").write_text(
-            "# Local Linux ST project\n\n"
+            "# Local Linux/macOS ST project\n\n"
             "This complete IEC ST source is compiled by MatIEC and executed by the local scan runtime.\n"
+            "Builds are host-bound: a bundle runs only on the OS and architecture that compiled it.\n"
             "Edit main.st, then use plcidf build --target open-linux --project . --execute.\n"
             "Task configuration and plcidf.json must agree. Physical I/O and hard real-time timing\n"
             "are not provided by this profile. Device deployment uses a project adapter.\n",

@@ -408,11 +408,8 @@ def test_invalid_real_approximation_never_builds(project, backend, expected):
     assert not verify_project(project, backend)["ok"] and backend.calls == []
 
 
-def test_real_matiec_verification_when_toolchain_is_supplied(project, tmp_path):
-    toolchain = os.environ.get("PLCIDF_OPEN_LINUX_TOOLCHAIN")
-    if not toolchain:
-        pytest.skip("real MatIEC integration needs PLCIDF_OPEN_LINUX_TOOLCHAIN")
+def test_real_matiec_verification_when_toolchain_is_supplied(project, real_toolchain, tmp_path):
     from plc_idf.backends.open_linux import OpenLinuxBackend
-    backend = OpenLinuxBackend(toolchain, tmp_path / "real-state")
+    backend = OpenLinuxBackend(real_toolchain, tmp_path / "real-state")
     report = verify_project(project, backend)
     assert report["ok"], report

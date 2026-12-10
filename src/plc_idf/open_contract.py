@@ -1,4 +1,4 @@
-"""Shared scalar signal/value contracts for the local Linux ST backend.
+"""Shared scalar signal/value contracts for the local Linux/macOS ST backend.
 
 Names preserve their spelling in JSON, but IEC identity is case insensitive.
 The contract does not assign physical I/O addresses or accept external C paths.

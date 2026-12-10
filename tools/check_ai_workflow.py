@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Exercise the real AI-facing ST workflow, including deliberate regressions.
 
-Requires an installed PLC-IDF and the pinned Linux toolchain. Every control
-result comes from MatIEC-generated code; no PLC or Windows process is used.
+Requires an installed PLC-IDF and the pinned MatIEC toolchain for this host
+(Linux or macOS). Every control result comes from MatIEC-generated code; no
+vendor PLC software or Windows process is used.
 """
 from __future__ import annotations
 
@@ -10,12 +11,18 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import platform
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+
+
+def _host_label():
+    """Name the host os the gate actually exercised, not the profile id."""
+    return {"Darwin": "macOS", "Linux": "Linux"}.get(platform.system(), platform.system())
 
 
 def main():
@@ -146,7 +153,7 @@ def main():
             stopped = call("stop", ["--run-id", active])
             assert stopped["status"] == "stopped" and not stopped["process_alive"]
             active = None
-            checks.append("generic signal project also builds, runs, monitors and stops as a real Linux process")
+            checks.append("generic signal project also builds, runs, monitors and stops as a real " + _host_label() + " process")
 
             analog = root / "analog"
             example = Path(__file__).resolve().parents[1] / "examples/open_linux/analog_hysteresis"

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Exercise real ST through the installed CLI, compiler and local runtime.
 
-The compiler must already be bootstrapped. This check never invokes Windows,
-opens a PLC connection, or uses the fixed Modbus scenario simulator.
+The compiler must already be bootstrapped for this host. This check never
+invokes Windows, opens a PLC connection, or uses the fixed Modbus scenario
+simulator. The build record must describe the host that actually ran it, so the
+same gate is meaningful on Linux and macOS.
 """
 from __future__ import annotations
 
@@ -11,6 +13,7 @@ import datetime
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import subprocess
 import sys
@@ -87,7 +90,10 @@ def main():
             assert built["ok"] and built["status"] == "verified"
             manifest = built["manifest_path"]
             build_record = json.loads(Path(manifest).read_text())
-            assert build_record["target"]["os"] == "linux"
+            host_os = {"Darwin": "darwin", "Linux": "linux"}[platform.system()]
+            assert build_record["target"]["os"] == host_os, build_record["target"]
+            assert build_record["executable_format"] == (
+                "macho" if host_os == "darwin" else "elf")
             assert all(not any(arg.lower().endswith((".exe", ".dll")) for arg in command)
                        for command in build_record["commands"])
             refused = call("run", ["--manifest", manifest, "--duration", ".2"], expected=2)

@@ -1,12 +1,12 @@
 """Local ST backend contracts plus optional real pinned-compiler integration.
 
-Set PLCIDF_OPEN_LINUX_TOOLCHAIN to a bootstrapped directory for the real tests.
+The real tests use a verified MatIEC toolchain from PLCIDF_OPEN_LINUX_TOOLCHAIN,
+or else the default cache directory that `plcidf toolchain --install` writes.
 These tests never contact Windows or a physical PLC.
 """
 from __future__ import annotations
 import hashlib
 import json
-import os
 from pathlib import Path
 import signal
 import subprocess
@@ -15,7 +15,7 @@ import time
 import pytest
 
 from plc_idf.backends.open_linux import (OpenLinuxBackend, OpenLinuxError,
-    _profile, _inside, _digest, _write_json)
+    _prewarm_executable, _profile, _inside, _digest, _write_json)
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "examples/open_linux/counter/main.st"
 
@@ -81,13 +81,16 @@ def test_plain_executable_cannot_be_run_as_manifest(backend, tmp_path):
         backend.run(path)
 
 
-@pytest.fixture(scope="module")
-def real_toolchain():
-    root = os.environ.get("PLCIDF_OPEN_LINUX_TOOLCHAIN")
-    if not root:
-        pytest.skip("real MatIEC integration requires PLCIDF_OPEN_LINUX_TOOLCHAIN")
-    assert (Path(root) / "toolchain.json").is_file()
-    return Path(root)
+@pytest.mark.parametrize("status,accepted", [(2, True), (0, False), (3, False)])
+def test_prewarm_probe_requires_the_runner_usage_status(tmp_path, status, accepted):
+    probe = tmp_path / "probe.sh"
+    probe.write_text(f"#!/bin/sh\nexit {status}\n")
+    probe.chmod(0o500)
+    if accepted:
+        assert _prewarm_executable(probe) is None
+    else:
+        with pytest.raises(OpenLinuxError):
+            _prewarm_executable(probe)
 
 
 @pytest.fixture
@@ -209,7 +212,12 @@ def test_real_nonreturning_st_has_kernel_deadline(real_backend, tmp_path):
     start = time.monotonic()
     started = real_backend.run(deployed["manifest_path"], duration_s=.1, sample_interval_ms=20)
     assert not started["ok"]
-    assert time.monotonic() - start < 3
+    # The kernel deadline is duration+1 s measured from the runtime's own start.
+    # Before that start, macOS validates a freshly staged Mach-O copy; first-exec
+    # validation was measured at 140 ms idle and up to 2.6 s while other copies
+    # were being validated, and it happens before the deadline is armed. The
+    # wall-clock bound therefore covers one such validation plus the deadline.
+    assert time.monotonic() - start < 10
     observed = real_backend.monitor(started["run_id"])
     assert not observed["process_alive"] and observed["status"] == "faulted"
 
@@ -236,13 +244,15 @@ def test_startup_preserves_unverified_sample_failure(real_backend, built, monkey
 
 def test_real_mid_build_source_mutation_is_refused(real_backend, tmp_path, monkeypatch):
     real_run = subprocess.run
-    def mutate_after_gcc(argv, **kwargs):
+    def mutate_after_compile(argv, **kwargs):
         result = real_run(argv, **kwargs)
-        if argv[0] == "gcc" and "-o" in argv:
+        # Match on the compile invocation, not the compiler's name: the build
+        # uses gcc, cc or clang depending on the host.
+        if argv[1:2] == ["-std=c11"] and "-o" in argv:
             runner = Path(kwargs["cwd"]) / "runner.c"
             runner.write_text(runner.read_text() + "\n/* changed during build */\n")
         return result
-    monkeypatch.setattr(subprocess, "run", mutate_after_gcc)
+    monkeypatch.setattr(subprocess, "run", mutate_after_compile)
     with pytest.raises(OpenLinuxError, match="changed during"):
         real_backend.build(EXAMPLE, tmp_path / "builds", cycle_ms=20)
 
