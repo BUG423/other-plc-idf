@@ -6,8 +6,9 @@ PLC-IDF 是可供独立应用引用的公共开发框架。设备协议、业务
 | --- | --- | --- |
 | 1 | [快速上手](../README.md#-快速上手) | 安装、创建项目、运行 ST 验收 |
 | 2 | [架构与项目规范](architecture.md) | 目录布局、SDK 引用、项目清单、适配器接口 |
-| 3 | [ST → 梯形图](usage/ST_TO_LADDER.md) | Boolean 子集、图形导出与当前限制 |
-| 4 | [协作规范](../AGENTS.md) | 业务边界、交付、设备状态与单文件记录规则 |
+| 3 | [实时监视与回放](usage/WATCH.md) | 图形与源码联动、扫描值、采样契约和设备适配器 |
+| 4 | [ST → 梯形图](usage/ST_TO_LADDER.md) | 组合逻辑、顺序线圈、图形导出与当前限制 |
+| 5 | [协作规范](../AGENTS.md) | 业务边界、交付、设备状态与单文件记录规则 |
 
 命令自带帮助，可从 `plcidf --help`、`plcidf build --help`、`plcidf model inspect --help` 进入。公开示例位于 [examples/open_linux](../examples/open_linux)。
 

@@ -58,9 +58,11 @@ class _Feed:
     def snapshot(self):
         received, item = self.latest
         lag = time.monotonic() - received
-        if item["status"] == "running" and lag > max(.75, 3 * self.period):
-            return {"status": "stale-unverified", "frame": None}
-        return {**item, "age_ms": item.get("age_ms", 0) + round(lag * 1000)}
+        age = item.get("age_ms", 0) + round(lag * 1000)
+        if item["status"] == "running":
+            if lag > max(.75, 3 * self.period) or (self.external and age > max(500, 3000 * self.period)):
+                return {"status": "stale-unverified", "frame": None}
+        return {**item, "age_ms": age}
 
     def run(self):
         while self.latest[1]["status"] in ("running", "starting", "stale-unverified"):
@@ -121,10 +123,11 @@ def present(data, reader, *, port, output, as_json):
     page = _page(data)
     receipt = {"ok": True, "command": "watch", "mode": data["mode"], "read_only": True,
                "target": data["target"], "source_sha256": data["source_sha256"],
-               "device_access": "adapter-reported" if feed.external else False}
+               "device_access": "unknown" if feed.external else False}
     if not reader:
-        receipt.update(scenarios=len(data["traces"]), build_hash=data["build_hash"],
-                       assertions_passed=all(case["passed"] for case in data["traces"]))
+        passed = all(case["passed"] for case in data["traces"])
+        receipt.update(ok=passed, scenarios=len(data["traces"]), build_hash=data["build_hash"],
+                       assertions_passed=passed)
     if output is not None:
         with output.open("xb") as stream:
             stream.write(page)
@@ -135,6 +138,8 @@ def present(data, reader, *, port, output, as_json):
         worker = threading.Thread(target=feed.run, daemon=True) if reader else None
         if worker:
             worker.start()
+        if not receipt["ok"] and not as_json:
+            print("场景断言失败，可在页面中回看。", file=sys.stderr)
         print(_encode({**receipt, "status": "serving", "url": url}) if as_json else
               f"PLC-IDF · 只读监视   {url}   (Ctrl+C 关闭页面服务)", flush=True)
         try:
@@ -145,3 +150,4 @@ def present(data, reader, *, port, output, as_json):
             feed.stop.set()
             if worker:
                 worker.join()
+    return 0 if receipt["ok"] else 1

@@ -1,0 +1,119 @@
+# 用同一帧数据看梯形图、ST 与时序
+
+`plcidf watch` 在本机浏览器里显示一个项目的变量和逻辑。页面没有强制变量、写寄存器、启停 CPU 或下装的入口。关掉页面、暂停播放或冻结画面都不会改变控制程序。
+
+## 先看电机为什么还没启动
+
+在装好 SDK 与 MatIEC 的仓库中运行以下命令，打开终端打印的本机地址。
+
+```bash
+plcidf -C examples/open_linux/motor watch --verify
+```
+
+1. 选择 `start_delay_boundary`，点击变量表的 `MOTOR`。第 1 帧有启动沿，`REQUESTED` 已经为 1，`STARTUP_DELAY.Q` 仍为 0。选中线圈后，页面列出各并联支路中未满足的触点，点击触点名可继续定位。
+2. 在底栏逐帧前进。第 3 帧已经过 40 ms，定时器仍未到时。第 4 帧经过 60 ms，`Q` 变为 1，`MOTOR` 变为 1，`STARTING` 变为 0。第 6 帧收到停止输入，电机和定时器复位。
+3. 点击网络左侧的 `L25` 可回到定时器调用行。切换到“时序图”，点击曲线即可回到对应采样帧。时序图横轴按帧等距，各行纵轴独立缩放，断点表示数据缺失。底栏给出该帧的实际时间或 IEC 虚拟时间。
+4. 点击右上角“只读”查看会话、源码、程序、构建、可执行文件以及回放报告的身份。未提供的字段显示“未知”。用 `Ctrl+C` 关闭服务。
+
+![电机示例的梯形图、扫描值和未满足条件](../assets/motor-watch.png)
+
+### 实时观测和历史回放
+
+| 使用场景 | 命令与副作用 |
+| --- | --- |
+| 已启动的本地程序 | `watch --run-id "$RUN_ID"` 只读现有运行记录和监控结果 |
+| 本地场景验收与展示 | `watch --verify` 编译、部署到本地运行时、执行场景，更新项目的 `.plcidf/verification.json` |
+| 查阅已有报告 | `watch --replay` 读取报告和原始采样，默认使用上述路径。`--report` 可指定项目相对路径或绝对路径 |
+| 导出离线页面 | 给 `--verify` 或 `--replay` 加 `--output /path/to/view.html`，仅新建文件，父目录须已存在 |
+| 项目适配器 | schema3 项目用 `watch` 预览只读请求，`watch --execute` 才开始定时调用可信适配器的 `monitor` |
+
+`--verify` 及 `--replay` 的页面都标注“场景回放”。播放速度固定为每帧 500 ms，便于观察短暂状态。每个场景都从独立运行实例开始，不承接上个场景的状态。验收结果按历史报告标记。断言失败的场景仍可回看，导出返回 `ok=false` 和非零退出码。若源码或需求已修改，应用 `--verify` 重新生成报告。
+
+```bash
+plcidf -C examples/open_linux/analog_hysteresis watch --verify
+# 在已运行过 verify 或 watch --verify 的工程里生成一个可直接打开的 HTML
+plcidf -C examples/open_linux/motor watch --replay --output /tmp/motor-watch.html --json
+```
+
+HTML 内含 **ST 原文、场景名称、每帧数值和构建身份**，不依赖网络。请仅在获准范围内分享。现场工程的页面和采样不要放入公共 SDK 或公开发布。
+
+### 实时看计数器
+
+以下流程在本地创建临时示例。`flash` 只向本地运行时安装编译结果。若已有 `run_id`，直接使用最后一行即可。
+
+```bash
+app="$(mktemp -d)/counter_demo"
+plcidf init "$app" --json
+plcidf -C "$app" build --execute --manifest "$app/build-pointer.json" --json
+release=$(plcidf -C "$app" flash --execute --manifest "$app/build-pointer.json" --json |
+  python -c 'import json,sys; print(json.load(sys.stdin)["manifest_path"])')
+RUN_ID=$(plcidf -C "$app" run --manifest "$release" --duration 120 --sample-ms 50 --json |
+  python -c 'import json,sys; print(json.load(sys.stdin)["run_id"])')
+plcidf -C "$app" watch --run-id "$RUN_ID" --sample-ms 100
+```
+
+浏览器保留最近 300 个收到的采样帧。可冻结后逐帧查看，再按播放键返回最新值。已停止或已完成的程序显示最后一帧并明确标为历史。连接中断、样本过期、构建变化或身份校验失败时，撤掉未经确认的当前值。恢复后不会把断线两端的点连成连续曲线。
+
+`run --sample-ms` 决定本地运行时输出样本的间隔。`watch --sample-ms` 是读取最新样本与页面刷新的间隔，默认 250 ms，可设 100 至 10000 ms。**刷新可能漏掉短脉冲**。需要查看每一扫描的逻辑边界时，用逐扫描场景回放。图形刷新不承担控制调度，也不能用来验收硬实时性能。
+
+## 怎么读图
+
+| 显示 | 证据与限制 |
+| --- | --- |
+| 变量表、行内数值、线圈下方数值 | 来自同一帧的扫描末值。布尔量用 1/0，`TIME` 用毫秒，其他数值按原始类型显示 |
+| 绿色、灰色、橙色虚线 | 分别表示按末值推导的导通、断开、未知。常闭触点取反，触点下方仍显示变量本身的值 |
+| S / R | 置位或复位的条件与最终变量值分别显示。条件不成立时，变量可能仍保持先前值 |
+| `EN` | 条件赋值的使能条件，未使能时不执行该赋值 |
+| 写入前未知 | 同一扫描后面还可能写入此变量。不能用末值倒推触点读取时刻的值 |
+| 功能块 | 左侧为输入，右侧为输出。定时器可见 `IN/PT/Q/ET`，计数器可见 `PV/CV` 等。没有读到的引脚保持未知 |
+
+通路是辅助阅读的推导，不能作为逐句执行轨迹，也不能证明物理端子已动作。支持串并联、常开常闭、异或、条件分支、简单比较、运算赋值和已识别的标准块。无法可靠推导的表达式显示未知。复杂控制流保留 ST，避免画出错误通路。离线交换文件的支持范围另见 [ST 转梯形图](ST_TO_LADDER.md)。
+
+### 本地采样范围
+
+- `signals.inputs/outputs` 最多共 64 个直接标量，支持 `BOOL/INT/DINT/UINT/UDINT/REAL`。本地 `sample.values` 的原有契约不变。
+- 新构建在扫描后读取 `MAIN` 额外的直接标量、`TIME` 以及标准块公开引脚，见 [采样定义](../../src/plc_idf/backends/watch.py)。包括 `R_TRIG/F_TRIG`、`TON/TOF/TP`、`CTU/CTD/CTUD`、`SR/RS`、`PID` 等。新增的 `sample.watch` 与 `sample.watch_types` 独立于可写输入和场景断言。
+- 不采集隐式 EN/ENO、嵌套私有状态、数组及不支持的类型。为限制样本大小，空间不足时整块省略，并报告 `watch_omitted`。旧版 schema 2 采样只能显示当时已采集的值，需重新构建才能增加观测点。
+- 源码上限 1 MiB，超过 128 KiB 时仅显示 ST 原文和变量表。单次回放原始采样总量上限 64 MiB。重新读取证据会核对源文件摘要、接口类型、构建与运行身份、文件长度、摘要、扫描顺序和时间。若当时使用了自定义 `--state-dir`，回放也要指定该目录。
+
+## 接入独立设备工程
+
+应用使用 [schema3 目标适配器](../architecture.md#目标适配器契约)。在 `plcidf.json` 的 `target.operations` 中声明 `monitor`，并在顶层提供 `signals`，例如以下片段。
+
+```json
+{
+  "signals": {
+    "inputs": {"ENABLE": "BOOL", "LEVEL": "REAL"},
+    "outputs": {"ALARM": "BOOL"}
+  }
+}
+```
+
+适配器须自行设置通信超时、遵守 `request["read_only"]`、读取一致的设备样本，并返回如下结构。这里的内容只示范字段，不能作为实际设备数据使用。
+
+```json
+{
+  "ok": true,
+  "read_only": true,
+  "device_access": true,
+  "sample": {
+    "run_id": "controller-session-3",
+    "source_sha256": "<设备运行版本所对应的 ST 摘要>",
+    "scan_count": 471,
+    "elapsed_ms": 9400,
+    "age_ms": 32,
+    "values": {"ENABLE": true, "LEVEL": 72.5, "ALARM": null}
+  }
+}
+```
+
+`source_sha256` 是 UTF-8 源码去 BOM、换行规范为 LF 后的 SHA-256。由适配器依据已知运行版本提供，不能拿本地文件冒充设备读回。`run_id` 标识本次会话，`scan_count` 为非负扫描序号，`elapsed_ms` 为会话经过的毫秒数，`age_ms` 为该数据的年龄，均为非负整数。点名大小写与清单一致，缺失或 `null` 表示未知。布尔量必须为 JSON 布尔值。
+
+```bash
+plcidf -C /path/to/application watch --options /path/to/monitor.json --json
+plcidf -C /path/to/application watch --options /path/to/monitor.json --execute --timeout 3 --sample-ms 500
+```
+
+服务只监听 `127.0.0.1`，默认使用空闲端口与随机会话路径。`--port` 可指定本机端口，`--json` 在启动时给出 `url`。多个浏览器窗口共享一个采样进程调度，每次只发起一次 `monitor` 调用，网页请求只读缓存。关闭浏览器并不会结束轮询，须在终端按 `Ctrl+C` 结束服务。调用超时默认 5 秒，最大 30 秒。
+
+相同扫描号长时间重复或样本年龄超过 `max(500 ms, 3 × 刷新间隔)` 时显示过期，收到新鲜数据后恢复。适配器报错、超时、会话改变或无效样本会终止本轮采样，不自动重试操作。重新开启监视需重新绑定会话。SDK 不替设备执行控制或恢复，也不把只读观测当作写入确认。适配器代码由项目提供，须在接入前确认可信和只读。

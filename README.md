@@ -6,7 +6,7 @@
 [![CI](https://github.com/BUG423/other-plc-idf/actions/workflows/software-tests.yml/badge.svg?branch=main)](https://github.com/BUG423/other-plc-idf/actions/workflows/software-tests.yml)
 [![License](https://img.shields.io/badge/License-PolyForm--Noncommercial--1.0.0-red)](LICENSE)
 
-参考 ESP-IDF 的 PLC 开发框架，在 Linux / macOS / WSL 中用对话完成 ST 编写、项目检查、构建、下装和运行监控，不依赖任何 PLC 厂商软件。
+参考 ESP-IDF 的 PLC 开发框架，在 Linux / macOS / WSL 中编写、构建和验证 ST，用梯形图、行内数值与时序图观察程序运行。内置本地流程不依赖厂商软件。
 
 ---
 
@@ -22,6 +22,7 @@ flowchart LR
     ADAPTER --> DEVICE[目标 PLC\n编译 / 下装 / 监控]
     RUN --> FEEDBACK[实际输出与验证结果]
     DEVICE --> FEEDBACK
+    FEEDBACK --> WATCH[只读监视 · 梯形图 / ST / 时序图]
     FEEDBACK --> DEV
 ```
 
@@ -33,12 +34,13 @@ flowchart LR
 
 | 能力 | 当前实现 |
 | --- | --- |
-| 统一命令 | `init`、`check`、`build`、`clean`、`flash`、`run`、`stop`、`monitor`、`doctor`、`verify`、`targets`、`toolchain`、`model`、`ladder` |
+| 统一命令 | `init`、`check`、`build`、`clean`、`flash`、`run`、`stop`、`monitor`、`watch`、`doctor`、`verify`、`targets`、`toolchain`、`model`、`ladder` |
 | 独立应用 | 一个项目一个根目录，使用 `plcidf.json` 声明源码、任务和目标 |
 | 本地 ST 执行 | 固定版本 MatIEC 编译器，Linux / macOS 原生扫描运行时 |
 | 需求验收 | `verify` 编译并执行逐扫描输入与预期输出场景 |
 | 目标扩展 | schema3 项目适配器提供设备自己的构建、下装和监控实现 |
-| 图形表达 | Boolean ST 子集导出梯形图 SVG、PLCopen XML 和结构 JSON |
+| 只读监视 | 实时变量、功能块引脚、梯形图通路、ST 行内值、逐帧回放和时序图 |
+| 图形导出 | 布尔 ST 可导出 SVG、PLCopen XML 和 JSON，扩展模式支持自锁、级联和置位复位 |
 | 模型读取 | 无需 MATLAB，静态检查 SLX 结构并提取其中的函数文本 |
 
 控制应用的核心流程保持为 **读取数据 → 按指定控制策略处理 → 写回结果**。USB 监控是旁路功能，正常控制与通信恢复由 PLC 应用自主完成。SDK 不替应用添加控制策略。协作与交付规则见 [AGENTS.md](AGENTS.md)。
@@ -67,6 +69,18 @@ plcidf toolchain --install --json
 * macOS：无需虚拟机、无需 Homebrew。Xcode Command Line Tools 提供 clang、make、flex 和 Perl；系统自带的 `bison 2.3` 无法解析 MatIEC 的语法文件，因此一旦检测到 autotools 缺失或 bison 版本不足，就从固定校验和的 GNU 压缩包在缓存目录内构建 m4、Autoconf、Automake 和 Bison。
 
 首次运行需要编译上游源码，耗时数分钟；之后复用已校验的工具链。`plcidf doctor --json` 会报告主机平台、工具链来源和每个操作是否可用。
+
+### 用梯形图查看 ST 运行状态
+
+```bash
+plcidf -C examples/open_linux/motor watch --verify
+```
+
+打开终端打印的本机地址，点击 `MOTOR`。在第 3 帧，定时器只走了 40 ms，页面会指出 `STARTUP_DELAY.Q` 仍为 0。前进一帧，定时器到达 60 ms，电机输出变为 1。点击网络行号可跳到带数值的 ST，切换到时序图可对照每一帧。
+
+![电机示例在启动延时第 40 毫秒的只读回放](docs/assets/motor-watch.png)
+
+`--verify` 编译并回放本地场景。已有运行实例用 `watch --run-id "$RUN_ID"` 实时观测，已有验收报告用 `watch --replay`。通路按扫描末值推导，缺失、过期和断线数据明确标为未知。设备项目由可信适配器提供只读样本。详见[实时监视与回放](docs/usage/WATCH.md)。
 
 ### 在 macOS 上原生验证 ST
 
@@ -117,7 +131,7 @@ plcidf ladder export examples/open_linux/boolean_ladder/main.st \
 plcidf model inspect /path/to/model.slx --json
 ```
 
-梯形图目前支持 Boolean 赋值及 `AND/OR/NOT` 表达式，不支持的语句明确拒绝。导出的图形和 XML 尚不代表厂商软件导入或设备编译通过，详见 [ST → 梯形图](docs/usage/ST_TO_LADDER.md)。SLX 读取只分析文件结构和源码，不执行仿真。
+默认导出组合布尔逻辑。加 `--extended` 可转换异或、顺序线圈、自锁与部分条件赋值。定时器、计数器和模拟量可在 `watch` 观察，离线 XML 仍限于支持的布尔逻辑。厂商软件导入和设备编译须单独验证，详见 [ST → 梯形图](docs/usage/ST_TO_LADDER.md)。SLX 读取只分析文件结构和源码，不执行仿真。
 
 ## 🧪 测试
 
@@ -149,6 +163,7 @@ docs/             架构、使用说明和能力边界
 | --- | --- |
 | [文档入口](docs/README.md) | 阅读顺序与接口导航 |
 | [架构与项目规范](docs/architecture.md) | SDK / 应用分离、schema3、适配器和完整命令流程 |
+| [实时监视与回放](docs/usage/WATCH.md) | 变量、功能块、通路、离线演示与设备接入 |
 | [ST → 梯形图](docs/usage/ST_TO_LADDER.md) | 支持语法、输出文件和验证范围 |
 | [协作规范](AGENTS.md) | 读算写铁律、交付节奏、目录和记录要求 |
 

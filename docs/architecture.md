@@ -150,7 +150,9 @@ plcidf -C /tmp/counter_demo stop --run-id "$RUN_ID" --json
 
 ## 图形与模型工具
 
-`plcidf ladder export` 支持 Boolean 赋值、括号、常量及 `AND/OR/NOT` 表达式，输出 SVG、PLCopen XML 和 JSON。其他 ST 语句不自动近似转换；能力范围及输出文件见 [ST → 梯形图](usage/ST_TO_LADDER.md)。当前未证明任意目标工具能够导入、编译或下装这些 XML。
+`plcidf watch` 将当前项目的 ST、逻辑网络和观测数据绑定到同一运行版本。`--run-id` 使用本地 `monitor`，`--verify` 编译执行场景，`--replay` 校验已有证据。schema3 项目仅在 `--execute` 时调用 `monitor`。网页只读采样缓存，浏览器不参与控制。采集范围与接入方式见[实时监视与回放](usage/WATCH.md)。
+
+`plcidf ladder export` 默认转换组合布尔逻辑，`--extended` 支持有序布尔赋值、自锁、置位与复位等。输出 SVG、PLCopen XML 和 JSON，未支持的语义明确拒绝。能力范围及输出文件见 [ST → 梯形图](usage/ST_TO_LADDER.md)。厂商工具导入、编译和下装均需单独验收。
 
 `plcidf model inspect` 静态解析指定 SLX 的 ZIP/XML、函数文本和引用结构，不安装或启动 MATLAB，也不执行模型回调。需要执行或重建的复杂模型关系会保留为未解析项。
 

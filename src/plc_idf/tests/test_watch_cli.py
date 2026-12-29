@@ -149,3 +149,16 @@ def test_verify_export_and_read_only_replay(tmp_path, real_toolchain, capsys):
     changed = tmp_path / "changed.html"
     assert not invoke(capsys, root, "--replay", "--output", changed, code=2)["ok"]
     assert not changed.exists()
+
+
+def test_failed_assertions_can_be_inspected_but_never_report_success(tmp_path, real_toolchain, capsys):
+    root = tmp_path / "motor"
+    create_open_project(root, template="motor")
+    # Exercise a deliberate implementation regression, keeping the original
+    # acceptance scenarios and all repository examples intact.
+    source = root / "main.st"
+    source.write_text(source.read_text().replace("T#60ms", "T#100ms"))
+    page = tmp_path / "diagnostic.html"
+    result = invoke(capsys, root, "--verify", "--toolchain-dir", real_toolchain, "--output", page, code=1)
+    assert not result["ok"] and not result["assertions_passed"]
+    assert b'"passed":false' in page.read_bytes()

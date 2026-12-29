@@ -68,6 +68,10 @@ def _replay(data, report, backend, manifest):
     bindings = report.get("input_hashes")
     if not isinstance(bindings, dict) or not isinstance(bindings.get("scenarios"), dict):
         raise ValueError("scenario binding missing in verification report")
+    if (type(build.get("watch_omitted", 0)) is not int or not isinstance(build.get("watch_types", {}), dict)
+            or not isinstance(report.get("created_at"), str)
+            or not isinstance(bindings["scenarios"].get("sha256"), str)):
+        raise ValueError("invalid verification metadata")
     data.update(identities, traces=[], created_at=report.get("created_at"),
                 scenarios_sha256=bindings["scenarios"].get("sha256"),
                 watch_types=build.get("watch_types", {}),
@@ -217,7 +221,7 @@ def watch_project(root, manifest, backend, args):
         if args.verify:
             report = vr.verify_project(root, backend, timeout_s=args.timeout,
                                        report_path=root / ".plcidf" / "verification.json")
-            if report.get("stage") not in ("complete", "assertions"):
+            if report.get("stage") not in ("complete", "assertions") or not report.get("report_written"):
                 return report
         else:
             path = args.report or Path(".plcidf/verification.json")

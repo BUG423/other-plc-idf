@@ -35,7 +35,7 @@ const captions = {running:"实时监视", replay:"场景回放", starting:"等�
   stopped:"已停止 · 历史值", "stale-unverified":"数据过期", "sample-unverified":"采样校验失败",
   "bundle-changed-unverified":"构建已改变", offline:"连接中断", unknown:"采样停止 · 未知",
   "exited-unverified":"运行状态未确认", faulted:"运行异常"};
-const descriptions = {ladder:"通路按扫描末值推导 · 线圈显示采样值", source:"行内标注为扫描末值 · 点击变量联动定位",
+const descriptions = {ladder:"通路按扫描末值推导 · 点击线圈查看条件", source:"行内标注为扫描末值 · 点击变量联动定位",
   timeline:"横轴为采样帧 · 各行独立缩放 · 点击曲线定位"};
 
 function signals() {
@@ -85,6 +85,38 @@ const or = (a,b) => a===true || b===true ? true : a===false && b===false ? false
 const closed = c => known(contact(c)) ? contact(c) !== c.negated : null;
 const power = paths => hasSample ? paths.reduce((acc,path) =>
   or(acc, path.reduce((v,c) => and(v,closed(c)), true)), false) : null;
+
+// Explain the first open contact of each parallel branch, never inferring a
+// failed write or the historical cause of a latched value from this sample.
+function inspect() {
+  const rows = [];
+  if (selected && tab==="ladder" && hasSample) {
+    for (const r of data.networks) {
+      if (r.target!==selected || !["coil","set","reset"].includes(r.kind)) continue;
+      const title = {coil:"通路",set:"置位条件",reset:"复位条件"}[r.kind];
+      const result = power(r.paths);
+      const state = !known(result) ? "未知" : result ? "成立" : "不成立";
+      const reasons = [];
+      if (!result) {
+        for (const path of r.paths) {
+          const c = path.find(p=>closed(p)===false) || path.find(p=>!known(closed(p)));
+          if (!c) continue;
+          const name = c.op ? (c.negated?"NOT ":"")+c.variable : c.variable;
+          const why = !known(closed(c)) ? " 未知" : c.op ? " 不成立" :
+            " = "+text(value(c.variable))+"（需 "+(c.negated?0:1)+"）";
+          const key = c.op ? c.left : c.variable;
+          const link = types.has(key) ? `<button data-key="${esc(key)}">${esc(name)}</button>` : esc(name);
+          reasons.push(link+why);
+        }
+      }
+      const blockers = [...new Set(reasons)];
+      const extra = blockers.length>4?" 等 "+blockers.length+" 项":"";
+      rows.push(`<span class="${tone(result)}">L${r.line} ${title}${state}　${blockers.slice(0,4).join("、")}${extra}</span>`);
+    }
+  }
+  $("inspection").hidden = !rows.length;
+  $("inspection").innerHTML = `<b>${esc(selected)} = ${esc(text(value(selected),selected))}</b>　`+rows.join("");
+}
 const label = (x,y,s,cls="",anchor="middle") =>
   `<text x="${x}" y="${y}" class="${cls}" text-anchor="${anchor}">${esc(s)}</text>`;
 const wire = (x,y,x2,y2,v) => `<path d="M${x} ${y} L${x2} ${y2}" class="wire ${tone(v)}"/>`;
@@ -300,6 +332,7 @@ function render(locate=false) {
   const focused = document.activeElement;
   const scroll = [...plot.querySelectorAll(".drawing")].map(d=>d.scrollLeft);
   signals();
+  inspect();
   plot.className = tab;
   plot.innerHTML = tab==="ladder" ? ladder() : tab==="source" ? source() : timeline();
   plot.querySelectorAll(".drawing").forEach((d,i)=>{ if (scroll[i]) d.scrollLeft=scroll[i]; });

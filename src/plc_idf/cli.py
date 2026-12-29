@@ -327,7 +327,7 @@ def _cmd_watch(args, cfg=None):
         raise ValueError("watch requires a project with plcidf.json")
     backend = _open_backend(args) if manifest["schema_version"] == 2 else None
     result = watch_project(root, manifest, backend, args)
-    return 0 if result is None else _emit(args, result, target=target)
+    return result if isinstance(result, int) else _emit(args, result, target=target)
 
 
 def _cmd_ladder(args, cfg=None):

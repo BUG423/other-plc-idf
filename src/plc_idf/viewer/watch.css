@@ -72,6 +72,13 @@ nav button[aria-pressed=true] {color:var(--blue); border-color:var(--blue)}
 .legend i {width:17px; border-top:3px solid var(--on); margin-left:8px}
 .legend i:nth-child(2) {border-color:var(--off);border-width:2px}
 .legend i:last-child {border-color:var(--warn);border-style:dashed; border-width:2px}
+#inspection {background:#f1f7ff; color:#254862; padding:7px 20px; font-size:13px; border-bottom:1px solid #d3e2f2; max-height:100px; overflow:auto; overflow-wrap:anywhere}
+#inspection b {font:600 13px var(--mono); color:var(--blue)}
+#inspection span {display:inline-block; margin:1px 16px 1px 0}
+#inspection .on {color:var(--green)}
+#inspection .warn {color:var(--warn)}
+#inspection button {padding:0 4px; text-decoration:underline; color:var(--blue); font:600 12px var(--mono)}
+.wire.num {stroke:var(--blue)}
 #viewport {flex:1; min-height:0; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain}
 #viewport.ladder {background:radial-gradient(#dfe6ed .75px,transparent .9px) 1px 1px/16px 16px}
 .network {display:flex; border-bottom:1px solid var(--border); min-height:86px}
@@ -158,7 +165,8 @@ dialog button:hover {background:#084587}
   nav button {font-size:13px} .legend {display:none}
   .context {font-size:11px; min-height:30px}
   .idx {flex-basis:43px}
-  .idx button {font-size:10px; padding:4px 0}
+  .idx button {font-size:10px; padding:4px 0; white-space:nowrap}
+  #inspection {font-size:12px; max-height:70px; padding:3px 8px}
   .line {grid-template-columns:31px minmax(0,1fr); gap:8px; font-size:12px}
   .line>span {width:31px; padding-right:6px}
   .trace {grid-template-columns:125px 1fr; padding:6px 10px}
