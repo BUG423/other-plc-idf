@@ -84,7 +84,9 @@ plcidf -C projects/logic_lab edit --verify --trace
 
 打开终端网址，点击触点切换常开常闭，或拖入其他变量。直接修改 ST 时，右侧梯形图自动更新。也可以切换到 [XML](docs/usage/PLCOPEN_FLOW.md)，修改连接和参数，自动重建 ST 与图形。点击“验证草稿”可在临时工程内按原需求复验。保存只写工程 ST，不向 PLC 下装。
 
-双向引脚用 **↔** 标明，显示绑定变量的扫描末值。项目可在根目录提供 [外部指令声明](docs/usage/VENDOR.md)。声明用于核对参数和连线，执行仍需对应的库。对带标签跳转或可转换尾递归的草稿，点击 **转换为 MatIEC ST** 可生成同一扫描内的循环。原始递归图支持静态编辑，非尾递归未实现本机运行。
+在主程序里点 **＋ 指令**，可选择已声明的函数、功能块实例或外部过程，按类型连接引脚。双向引脚用 **↔** 标明，显示绑定变量的扫描末值。项目可在根目录提供[外部指令声明](docs/usage/VENDOR.md)。声明用于核对参数和连线，执行仍需对应的库。
+
+带标签跳转、符合条件的尾递归和[单参数整数递推](docs/usage/PLCOPEN_INOUT.md)可通过 **转换为 MatIEC ST** 生成同一扫描内的循环。对于每层多次递归调用等不支持的形态，可以修改调用图，无法自动生成本地循环。
 
 ![电机控制的 ST 和梯形图双向编辑](docs/assets/motor-edit.png)
 
@@ -95,11 +97,11 @@ plcidf init projects/structured_lab --template structured
 plcidf -C projects/structured_lab edit --verify --trace
 ```
 
-要实时查看持续变化的数值，使用计数器示例。编辑时保留原版本采样，保存后可显式切换到新本机实例。已有实例使用 `edit --run-id "$RUN_ID"`。详见[编辑与实时运行](docs/usage/EDIT.md)。
+用[读写参数示例](examples/open_linux/bindings/README.md)查看实时计数和心跳。点击 **设为基准**，再点 **只看变化**，即可看到每个变化接口的前后值。点击 `HEARTBEAT` 可定位到功能块的双向引脚。编辑时保留原版本采样，保存后可显式切换到新本机实例。已有实例使用 `edit --run-id "$RUN_ID"`。详见[编辑与实时运行](docs/usage/EDIT.md)。
 
 ```bash
-plcidf init projects/live_counter --template counter
-plcidf -C projects/live_counter edit --live --trace --duration 600 --sample-ms 150
+plcidf init projects/bindings_lab --template bindings
+plcidf -C projects/bindings_lab edit --live --trace --duration 600 --sample-ms 100
 ```
 
 ### 用梯形图查看 ST 运行状态
@@ -199,7 +201,7 @@ docs/             架构、使用说明和能力边界
 | [架构与项目规范](docs/architecture.md) | SDK / 应用分离、schema3、适配器和完整命令流程 |
 | [双向编辑](docs/usage/EDIT.md) | 改图、改 ST、导入、草稿验收与实时切换 |
 | [PLCopen 双向转换](docs/usage/PLCOPEN_FLOW.md) | 修改 XML、还原控制结构与校验结果 |
-| [读写参数和递归](docs/usage/PLCOPEN_INOUT.md) · [跨网络跳转](docs/usage/JUMPS.md) | 编辑实参、跳转目标和尾调用，生成本机可编译的循环 |
+| [读写参数和递归](docs/usage/PLCOPEN_INOUT.md) · [跨网络跳转](docs/usage/JUMPS.md) | 编辑实参和跳转目标，转换尾调用和单参数整数递推 |
 | [指令与函数编辑](docs/usage/INSTRUCTIONS.md) | 嵌套调用、引脚和函数体 |
 | [结构化梯形图](docs/usage/STRUCTURED_LD.md) | 交换嵌套控制结构、网络与原始声明 |
 | [按实例查看和编辑](docs/usage/EDIT_UNITS.md) | 区分实例状态与共享的功能块定义 |

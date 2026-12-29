@@ -69,7 +69,7 @@ def create_open_project(path: str | Path, *, name: str | None = None,
     """Create a memory-only local project in an empty or new directory.
 
     name defaults to the directory name. cycle_ms sets the task period in
-    milliseconds. The counter, motor and structured templates use only
+    milliseconds. The counter, motor, structured and bindings templates use only
     packaged assets. Returns an offline check, raising ValueError on bad
     arguments or OSError on file errors. Existing files are never replaced.
     """
@@ -79,8 +79,8 @@ def create_open_project(path: str | Path, *, name: str | None = None,
         raise ValueError("project name must match [A-Za-z_][A-Za-z_0-9]*")
     if type(cycle_ms) is not int or not 1 <= cycle_ms <= 1000:
         raise ValueError("open-linux cycle_ms must be an integer in 1..1000")
-    if not isinstance(template, str) or template not in {"counter", "motor", "structured"}:
-        raise ValueError("open-linux template must be counter, motor or structured")
+    if not isinstance(template, str) or template not in {"counter", "motor", "structured", "bindings"}:
+        raise ValueError("open-linux template must be counter, motor, structured or bindings")
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
         raise FileExistsError(f"refusing to overwrite nonempty project directory: {root}")
     assets = Path(__file__).resolve().parents[2]
@@ -97,11 +97,11 @@ def create_open_project(path: str | Path, *, name: str | None = None,
     }
     scenario_text = None
     instructions = PROJECT_AGENT_INSTRUCTIONS
-    if template in {"motor", "structured"}:
+    if template in {"motor", "structured", "bindings"}:
         directory = f"examples/open_linux/{template}"
-        if template == "structured":
-            # The example manifest is the source of truth for the weight
-            # channels. All loops run within a scan, independent of period.
+        if template in {"structured", "bindings"}:
+            # These examples define their own signal maps. Their acceptance
+            # steps depend on scan counts, independent of the task period.
             example = json.loads(runtime_asset(assets, f"{directory}/{MANIFEST}").read_text(encoding="utf-8"))
             signals = example["signals"]
             instructions = runtime_asset(assets, f"{directory}/AGENTS.md").read_text(encoding="utf-8")

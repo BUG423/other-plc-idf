@@ -270,6 +270,8 @@ class _Reader:
             _require(name in self.model.block_outputs and
                      (not node.get("instanceName") if procedure else self.model.types.get(instance)==name),
                      "mismatched LD instance")
+            _require(procedure or instance not in self.model.readonly,
+                     "stateful LD block requires a writable instance")
             _require(not procedure or inputs.keys()==sig.inputs.keys(), "incomplete procedure inputs")
             _require(inputs and outputs.keys() <= self.model.block_outputs[name] and
                      inputs.keys() <= self.model.block_pins[name].keys()-self.model.block_outputs[name], "unknown block pin")

@@ -22,6 +22,8 @@ python tools/check_plcopen_xsd.py --schema /path/to/tc6_xml_v201.xsd program.ld.
 | `typed-blocks`、`typed-numbers` | 电机定时器、数值计算 |
 | `structured-flow`、`multi-pou` | 带数组与跳转的 `structured` 示例、自定义函数与功能块 |
 | `recursive-functions` | 两个函数互相调用，均有单独的返回分支 |
+| `recurrence`、`recurrence-loops` | 整数阶乘的递归调用图及改写为两段循环后的 LD |
+| `inserted-call` | 从梯形图新增功能块调用并连接双向引脚 |
 | `var-in-out` | `VAR_IN_OUT` 接口、功能块双向引脚和实参连接 |
 | `cross-jumps` | 前向跳过、多个入口与向后跳转 |
 | `vendor-prototypes` | 带命名空间的[虚构外部函数、功能块与过程](VENDOR.md)，含读写引脚 |

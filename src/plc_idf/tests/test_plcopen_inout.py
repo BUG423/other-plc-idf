@@ -56,6 +56,19 @@ END_PROGRAM""" + TASK
 SIGNALS = {"inputs": {"Amount": "INT"},
            "outputs": {"Total": "INT", "Running": "INT", "Visits": "INT", "Snapshot": "INT"}}
 
+
+def test_stateful_call_cannot_mutate_a_constant_instance():
+    with pytest.raises(ValueError, match="writable instance"):
+        export_flow(MUTABLE.replace("VAR Worker", "VAR CONSTANT Worker"))
+    xml = export_flow(MUTABLE)["xml"]
+    # Change only the external LD declaration of MAIN's local variables.
+    root = ET.fromstring(xml)
+    local = root.find(f".//{Q}pou[@name='MAIN']/{Q}interface/{Q}localVars")
+    local.set("constant", "true")
+    with pytest.raises(ValueError, match="writable instance"):
+        parse_ld(ET.tostring(root, encoding="unicode"))
+
+
 SELF = """FUNCTION Down : INT
 VAR_INPUT N : INT; END_VAR
 IF N <= 0 THEN Down := 0; ELSE Down := 1 + Down(N - 1); END_IF;

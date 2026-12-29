@@ -45,7 +45,8 @@ def test_pinned_official_xsd_and_negative_control(tmp_path):
     run = subprocess.run(check, capture_output=True, timeout=60, check=True)
     report = json.loads(run.stdout)
     assert {"boolean", "extended", "typed-blocks", "typed-numbers", "structured-flow", "multi-pou",
-            "recursive-functions", "var-in-out", "cross-jumps", "vendor-prototypes"} <= set(report["checked"])
+            "recursive-functions", "var-in-out", "cross-jumps", "vendor-prototypes",
+            "recurrence", "recurrence-loops", "inserted-call"} <= set(report["checked"])
     assert report["ok"] and not report["device_access"] and not report["vendor_import_verified"]
     invalid = tmp_path / "missing-port-name.xml"
     xml = export_ladder(SOURCE)["xml"]

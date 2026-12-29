@@ -11,14 +11,30 @@ from .edit_instructions import TypedEditor, _validate_input
 from .edit_model import _LIMIT, _check, _index, _insert
 from .open_contract import structural_st_text
 from .plcopen_vendor import vendor_signature
-from .watch_logic import _Model
+from .watch_logic import _IDENT, _Model, _Unsupported
+
+
+def _typed(source):
+    model = TypedEditor(source)
+    try:
+        graph = model.build()
+    except (_Unsupported, RecursionError) as error:
+        raise ValueError(str(error) or "无法解析指令或声明，请检查 ST 和调用参数。") from None
+    # CONFIGURATION can contain PROGRAM instance WITH task : type.
+    # That resource binding is not a second editable program definition.
+    programs = [i for i, word in enumerate(model.words) if word == "PROGRAM"
+                and model.words[i+2:i+3] != ["WITH"]]
+    _check(model.first >= 2 and programs == [model.first-2]
+           and model.words[model.last:model.last+1] == ["END_PROGRAM"]
+           and model.words.count("END_PROGRAM") == 1, "请提供一个完整的 PROGRAM 声明。")
+    return model, graph
 
 
 def _context(source, edit, protected):
     _check(isinstance(source, str) and len(source.encode()) <= _LIMIT, "指令编辑上限为 128 KiB。")
+    _check(source.strip() and "\x00" not in source, "ST 源码不能为空或包含 NUL。")
     _check(type(edit) is dict, "指令编辑请求无效。")
-    model = TypedEditor(source)
-    graph = model.build()
+    model, graph = _typed(source)
     _check(edit.get("source_sha256") == graph["source_sha256"], "源码已变化，请刷新后再插入。")
     model.readonly.update(name.upper() for name in protected)
     pos = edit.get("network")
@@ -32,7 +48,8 @@ def _choices(model):
     # A block type alone cannot be inserted. It must resolve to an actual
     # instance in the selected program. Procedures have no stored instance.
     for name, kind in model.types.items():
-        if kind in model.block_pins and kind not in model.procedures and not model.is_dynamic(name):
+        if (kind in model.block_pins and kind not in model.procedures
+                and name not in model.readonly and _IDENT.fullmatch(name)):
             yield name, kind, "block"
     for name in sorted(model.procedures):
         if name not in model.types:
@@ -104,7 +121,12 @@ def insert_call(source: str, edit: dict, *, protected=()) -> str:
         if pin in sig.get("inouts", {}):
             value = target(value, typ)
         else:
-            _validate_input(model, value, typ)
+            # A nested stateful function would hide an additional write,
+            # possibly to a loop counter or to another port's destination.
+            parser = _validate_input(model, value, typ)
+            _check(not any(next_word == "(" and model.signatures.get(word, {}).get("inouts")
+                           for word, next_word in zip(parser.words, parser.words[1:])),
+                   "带双向引脚的函数必须单独赋值，不能嵌入输入表达式。")
             value = value.strip()
         args.append(value if role=="function" else f"{pin} := {value}")
     for pin, typ in sig["outputs"].items():
@@ -114,8 +136,7 @@ def insert_call(source: str, edit: dict, *, protected=()) -> str:
     statement = f"{lhs}{name}({', '.join(args)});"
     result = _insert(model, row, statement)
     _check(len(result.encode()) <= _LIMIT, "新增指令后超过图形编辑容量。")
-    checked = TypedEditor(result)
-    checked.build()
+    checked, _ = _typed(result)
     index = edit["network"] + 1
     rows = checked.networks
     _check(len(rows) == len(model.networks)+1 and rows[index]["kind"]!="st"

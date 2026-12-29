@@ -4,6 +4,24 @@
 
 ![电机示例的 ST、定时器引脚、双向编辑与帧定位](../assets/motor-edit.png)
 
+工具栏会显示 **ST · LD · XML 已同步**、正在解析、正在生成 XML 或具体的未同步状态。同步只说明当前草稿的结构已更新，编译和运行结果需另行验证。手改 XML 时会保留上次有效的 ST，修正后一起更新。遇到错误可放弃本次 XML 输入，回到上一份有效草稿。
+
+## 跟踪一个读写参数
+
+```bash
+plcidf init projects/bindings_lab --template bindings
+plcidf -C projects/bindings_lab edit --verify --trace
+```
+
+1. 在 `two_toggles` 第 9 帧点 **设为基准**，前进到第 10 帧，点 **只看变化**。共 9 个观测点，7 个发生变化，备用变量 `SPARECOUNT` 和 `SPARELAMP` 没有改变。
+2. 点击左侧的 `HEARTBEAT`，编辑器会定位到 `Indicator` 的调用行和网络 02。双向引脚 `LAMP` 和实际变量 `HEARTBEAT` 均从 0 变成 1。点击 `COUNTER` 可返回网络 01。
+3. 取消变化筛选。在网络 02 中点击 `LAMP`，将实参改为 `SpareLamp`。在 ST 中确认 `Lamp := SpareLamp`，切到 XML 检查对应的 `inOutVariable`。此时新草稿还没有运行，旧帧不会用于点亮修改后的图。
+4. 点 **对比已保存版**。首处差异为第 10 扫的 `HEARTBEAT`，原稿为真，草稿为假。撤销后可尝试[插入一条新指令](INSTRUCTIONS.md#从梯形图新增调用)。
+
+关闭回放服务后，用 `plcidf -C projects/bindings_lab edit --live --trace --duration 600 --sample-ms 100` 可查看连续采样。下图冻结了两帧进行对照，显示的是本机内存任务的历史值。界面同时标出轨迹确认的执行次数和无法从末值推导的通路。
+
+![读写参数示例，左侧比较计数和心跳，右侧显示功能块引脚与实参](../assets/bindings-watch.png)
+
 ## 验证一次改动
 
 按[快速上手](../../README.md#-快速上手)安装 SDK 和 MatIEC。首次创建项目后，打开终端打印的网址。

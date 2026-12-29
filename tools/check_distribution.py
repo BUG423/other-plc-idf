@@ -83,9 +83,10 @@ def main():
                 raise AssertionError(f"resource is not identical in checkout/sdist/wheel: {relative}")
             resource_hashes[relative] = hashlib.sha256(data).hexdigest()
         assert "examples/open_linux/boolean_ladder/main.st" in resource_hashes
-        structured_files = ("main.st", "scenarios.json", "plcidf.json", "README.md", "AGENTS.md")
-        for filename in structured_files:
-            assert f"examples/open_linux/structured/{filename}" in resource_hashes
+        template_files = ("main.st", "scenarios.json", "plcidf.json", "README.md", "AGENTS.md")
+        for template in ("structured", "bindings"):
+            for filename in template_files:
+                assert f"examples/open_linux/{template}/{filename}" in resource_hashes
         for asset in ("index.html", "watch.css", "watch.js", "edit.html", "edit.css", "edit.js"):
             name = "plc_idf/viewer/" + asset
             assert wheel_files[name] == sdist_files["src/" + name] == (ROOT / "src" / name).read_bytes()
@@ -113,11 +114,16 @@ def main():
         assert call("-C", project, "check", "--json")["ok"]
         assert call("-C", project, "build", "--json")["status"] == "preview"
         structured = work / "structured"
-        assert call("init", structured, "--template", "structured", "--json")["ok"]
-        assert call("-C", structured, "check", "--json")["ok"]
-        for filename in structured_files:
-            actual = hashlib.sha256((structured / filename).read_bytes()).hexdigest()
-            assert actual == resource_hashes[f"examples/open_linux/structured/{filename}"]
+        bindings = work / "bindings"
+        for directory in (structured, bindings):
+            assert call("init", directory, "--template", directory.name, "--json")["ok"]
+            assert call("-C", directory, "check", "--json")["ok"]
+            for filename in template_files:
+                actual = hashlib.sha256((directory / filename).read_bytes()).hexdigest()
+                assert actual == resource_hashes[f"examples/open_linux/{directory.name}/{filename}"]
+        exchange = call("ladder", "export", bindings / "main.st", "--plcopen",
+                        "--output-dir", work / "bindings-ld", "--json")
+        assert exchange["reimport_checked"] and not exchange["device_access"]
         missing = work / "missing-toolchain"
         assert call("-C", project, "doctor", "--toolchain-dir", missing, "--json", expected=1)["status"] == "unavailable"
         assert not missing.exists() and not (project / "build").exists()
@@ -141,7 +147,7 @@ def main():
         assert call("-C", application, "check", "--json")["ok"]
         assert call("-C", application, "build", "--json")["status"] == "preview"
         assert call("-C", application, "build", "--execute", "--json")["executed"] is True
-        verification = structured_verification = None
+        verification = structured_verification = bindings_verification = None
         if args.toolchain_dir:
             verification = call("-C", project, "verify", "--trace", "--toolchain-dir",
                                 args.toolchain_dir.expanduser().resolve(), "--json")
@@ -155,6 +161,10 @@ def main():
                                            args.toolchain_dir.expanduser().resolve(), "--json")
             assert structured_verification["ok"] and structured_verification["build"]["trace_sites"]
             assert structured_verification["summary"]["passed"] == 5
+            bindings_verification = call("-C", bindings, "verify", "--trace", "--toolchain-dir",
+                                         args.toolchain_dir.expanduser().resolve(), "--json")
+            assert bindings_verification["ok"] and bindings_verification["build"]["trace_sites"]
+            assert bindings_verification["summary"]["assertions_passed"] == 63
         report = {"schema": "plcidf.public-distribution-check.v1", "result": "passed",
                   "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                   "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
@@ -163,6 +173,7 @@ def main():
                   "resource_hashes": resource_hashes, "installed_package": location,
                   "checks": checks, "verification": verification,
                   "structured_verification": structured_verification,
+                  "bindings_verification": bindings_verification,
                   "hardware_accessed": False, "device_firmware_compiled": False,
                   "source_revision": None, "note": "Temporary installation paths are removed after validation."}
         if args.dist_dir:

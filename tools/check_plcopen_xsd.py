@@ -71,7 +71,10 @@ def _examples():
 
 def _advanced_examples():
     """Exercise TC6 call and control-flow shapes using only synthetic input."""
+    from plc_idf.edit_calls import insert_call
+    from plc_idf.edit_units import analyze_unit
     from plc_idf.plcopen_ld import export_flow
+    from plc_idf.plcopen_tail import portable_recursion
     from plc_idf.plcopen_vendor import SCHEMA, parse_vendor, vendor_scope
 
     # Offline examples for a 20 ms task. Counts are small unitless integers
@@ -118,6 +121,23 @@ def _advanced_examples():
     for label, source in (("recursive-functions", recursion), ("var-in-out", references),
                           ("cross-jumps", jumps)):
         yield label, export_flow(source)["xml"].encode("utf-8")
+
+    recurrence = """FUNCTION Product : DINT
+        VAR_INPUT N : DINT; END_VAR
+        IF N <= 1 THEN Product := 1; ELSE Product := N * Product(N - 1); END_IF;
+        END_FUNCTION
+        PROGRAM MAIN
+        VAR_INPUT Count : DINT; END_VAR
+        VAR_OUTPUT Total : DINT; END_VAR
+        Total := Product(Count);
+        END_PROGRAM"""
+    yield "recurrence", export_flow(recurrence)["xml"].encode("utf-8")
+    yield "recurrence-loops", export_flow(portable_recursion(recurrence))["xml"].encode("utf-8")
+    inserted = insert_call(references, {
+        "source_sha256": analyze_unit(references)["source_sha256"], "network": 1,
+        "name": "WORKER", "inputs": {"STEPN": "2", "VALUE": "ResultN"},
+    })
+    yield "inserted-call", export_flow(inserted)["xml"].encode("utf-8")
 
     # No vendor library is read. Only type/instance names and connections
     # enter the XML. End the scope before yielding to the schema checker.

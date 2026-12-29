@@ -48,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
         p = commands.add_parser(name, help="Create one local ST application")
         p.add_argument("path", nargs="?", default=".")
         p.add_argument("--name")
-        p.add_argument("--template", choices=("counter", "motor", "structured"), default="counter")
+        p.add_argument("--template", choices=("counter", "motor", "structured", "bindings"), default="counter")
         p.add_argument("--cycle-ms", type=int, default=20)
         p.add_argument("--target", default="open-linux", choices=("open-linux",))
         common(p)

@@ -1,0 +1,31 @@
+{
+  "schema": "plcidf.scenarios.v1",
+  "scenarios": [
+    {
+      "name": "two_toggles",
+      "steps": [
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 1, "HEARTBEAT": false, "Last": 1}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 2, "HEARTBEAT": false, "Last": 2}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 3, "HEARTBEAT": false, "Last": 3}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 4, "HEARTBEAT": false, "Last": 4}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 5, "HEARTBEAT": false, "Last": 5}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 6, "HEARTBEAT": false, "Last": 6}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 7, "HEARTBEAT": false, "Last": 7}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 8, "HEARTBEAT": false, "Last": 8}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 9, "HEARTBEAT": false, "Last": 9}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 10, "HEARTBEAT": true, "Last": 10}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 11, "HEARTBEAT": true, "Last": 11}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 12, "HEARTBEAT": true, "Last": 12}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 13, "HEARTBEAT": true, "Last": 13}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 14, "HEARTBEAT": true, "Last": 14}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 15, "HEARTBEAT": true, "Last": 15}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 16, "HEARTBEAT": true, "Last": 16}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 17, "HEARTBEAT": true, "Last": 17}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 18, "HEARTBEAT": true, "Last": 18}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 19, "HEARTBEAT": true, "Last": 19}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 20, "HEARTBEAT": false, "Last": 20}},
+        {"scans": 1, "inputs": {}, "expect": {"COUNTER": 21, "HEARTBEAT": false, "Last": 21}}
+      ]
+    }
+  ]
+}
