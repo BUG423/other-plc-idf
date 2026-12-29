@@ -79,15 +79,15 @@ def export_graph_file(path, folder):
 def _portable_copy(source):
     """Return the local ST candidate and the actual translations performed.
 
-    Transform checked tail calls first so the program dispatcher can retain
+    Transform checked recursive calls first so the program dispatcher can retain
     the converted auxiliary POUs. Neither conversion executes any code.
     """
     from .plcopen_jumps import portable_program
-    from .plcopen_tail import portable_recursion
-    helpers = portable_recursion(source)
+    from .plcopen_tail import portable_recursion_info
+    helpers, conversions = portable_recursion_info(source)
     result, counter = portable_program(helpers)
     return result, {"jumps_translated": counter is not None,
-                    "tail_calls_translated": helpers != source,
+                    **conversions,
                     **({"dispatch_variable": counter} if counter else {})}
 
 
@@ -95,7 +95,7 @@ def import_file(args):
     """Import LD XML to ST or a memory project, or structured JSON to ST.
 
     The CLI supplies source, output/new_project, program_name and cycle_ms.
-    For XML, portable optionally lowers jumps and tail calls to loops. vendor is
+    For XML, portable optionally lowers jumps and supported recursion to loops. vendor is
     an explicit prototype catalog for offline exchange, without library code.
     No existing paths are overwritten. Errors raise ValueError/OSError.
     An inferred task is reported, not treated as a physical device mapping.
@@ -128,7 +128,7 @@ def import_file(args):
         if portable:
             source, changes = _portable_copy(source)
             parsed.update(portable=True, **changes)
-            if changes["tail_calls_translated"]:
+            if changes["tail_calls_translated"] or changes["recurrences_translated"]:
                 parsed["translated_functions"] = parsed.pop("recursive_functions", [])
             counter = changes.get("dispatch_variable")
             if counter is not None:
@@ -304,7 +304,7 @@ class Document:
             from .ladder_import import import_ld
             text = import_ld(self.export_xml(text), program_name="MAIN",
                              cycle_ms=self.manifest["task"]["cycle_ms"])
-        # For explicit JMP and tail calls the compiler consumes IEC loops.
+        # For explicit JMP and supported recursion the compiler consumes IEC loops.
         # Keep their build identities in the report and out of the live view.
         portable = [_portable_copy(s) if len(s.encode()) <= 128 * 1024 else (s, {})
                     for s in (baseline, text)]
@@ -313,7 +313,7 @@ class Document:
         if self.read() != original:
             raise Conflict("对比期间 ST 文件发生变化，请重新载入。")
         result = _compare_views(first, second, roundtrip)
-        for key in ("jumps_translated", "tail_calls_translated"):
+        for key in ("jumps_translated", "tail_calls_translated", "recurrences_translated"):
             if any(changes.get(key) for _, changes in portable):
                 result[key] = True
         result["format"] = ("structured" if structured else "plcopen") if roundtrip else "draft"
@@ -379,6 +379,17 @@ class Document:
         unit = body.get("unit", "")
         if not isinstance(unit, str):
             raise ValueError("无效的程序单元")
+        if action in ("call_palette", "insert_call"):
+            from .edit_calls import call_palette, insert_call
+            if unit:
+                raise ValueError("请在主程序中新增指令。")
+            protected = self.manifest.get("signals", {}).get("inputs", {})
+            if action == "call_palette":
+                return call_palette(source, body.get("edit"), protected=protected)
+            candidate = insert_call(source, body.get("edit"), protected=protected)
+            # A newly wired call must also survive the checked LD round trip.
+            exchange = self._exchange(candidate)
+            return {"source":candidate, "model":analyze_unit(candidate), **exchange}
         if action == "portable":
             source, changes = _portable_copy(source)
             return {"source": _source(source), "model": analyze_unit(source), **changes}

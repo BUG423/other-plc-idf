@@ -64,14 +64,20 @@ def test_three_edit_surfaces_share_typed_project_calls_and_edges(tmp_path):
     assert not active() and doc.read() == doc.initial
 
 
-def test_portable_import_reports_each_conversion_and_rejects_nontail(tmp_path, capsys):
+def test_portable_import_reports_each_conversion_and_rejects_branching_recursion(tmp_path, capsys):
     doc = Document(tmp_path/"demo", create_open_project(tmp_path/"demo", template="counter").manifest)
     xml = tmp_path/"program.xml"
     output = tmp_path/"result.st"
     args = ["ladder","import",str(xml),"--portable","--output",str(output),"--json"]
-    xml.write_text(export_flow(SELF)["xml"], encoding="utf-8")
+    branching = SELF.replace("1 + Down(N - 1)", "Down(N - 1) + Down(N - 2)")
+    xml.write_text(export_flow(branching)["xml"], encoding="utf-8")
     assert cli.main(args) == 2 and not output.exists()
     capsys.readouterr()
+    xml.write_text(export_flow(SELF)["xml"], encoding="utf-8")
+    assert cli.main(args[:-2]+[str(tmp_path/"single.st"), "--json"]) == 0
+    single = json.loads(capsys.readouterr().out)
+    assert single["translated_functions"] == ["DOWN"]
+    assert single["recurrences_translated"] and not single["tail_calls_translated"]
     xml.write_text(doc.export_xml(_source(doc)), encoding="utf-8")
     assert cli.main(args) == 0
     report = json.loads(capsys.readouterr().out)

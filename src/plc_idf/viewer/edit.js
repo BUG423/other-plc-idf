@@ -19,7 +19,7 @@ function createEditor() {
   // The XML buffer may be incomplete while typing. Keep the last valid ST
   // revision until the matching import and analysis have both succeeded.
   const xml=$("xmlDraft");
-  let xmlSource=null, xmlError=null, xmlPending=false, xmlRequest=0, xmlDebounce;
+  let xmlSource=null, lastXml="", xmlError=null, xmlPending=false, xmlRequest=0, xmlDebounce;
   const prefix=()=>unit?unit+".":"";
   const row=()=>model?.networks[active], atom=()=>row()?.paths[path]?.[contactIndex];
   const synced=()=>!xmlPending && model && parsed===input.value;
@@ -40,6 +40,13 @@ function createEditor() {
     return answer;
   };
   function state() {
+    const status=$("syncState");
+    const failed=xmlError===input.value, complete=synced() && xmlSource===parsed;
+    const label=xmlPending?(failed?"XML 待修正":"正在读取 XML"):!synced()?"正在解析 ST":
+      failed?"XML 未同步":complete?"ST · LD · XML 已同步":"正在生成 XML";
+    if (status.textContent!==label) status.textContent=label;
+    status.className=failed?"warn":complete?"synced":"";
+    status.title=failed?$("xmlMode").title:complete?"同一份草稿 · 未验证编译及设备执行":label;
     $("modified").textContent=locked?"处理中…":changed()?"● 未保存":"已保存";
     $("modified").classList.toggle("dirty",changed());
     $("undo").disabled=locked || xmlPending || !history.length;
@@ -65,6 +72,8 @@ function createEditor() {
     $("restartLocal").title=changed()?"先保存 ST 再重新编译":"以初始状态重新启动本机程序";
     $("verify").textContent=busy?"验证中…":"验证草稿";
     $("insert").disabled=locked || !synced() || !(row()?.can_insert || model?.can_insert);
+    $("addCall").hidden=!!unit;
+    $("addCall").disabled=locked || !synced() || !(row()?.can_insert || model?.can_insert || row()?.kind==="instruction");
     $("wrap").disabled=locked || !synced() || row()?.wrap_last==null;
     $("wrap").title=$("wrap").disabled?"请先选择可编辑的同层网络":"将当前及后续同层网络放进条件分支或循环";
     $("import").disabled=$("reload").disabled=locked || xmlPending;
@@ -202,9 +211,15 @@ function createEditor() {
       graph.innerHTML=xmlPending?'<p class="empty">等待有效的 PLCopen XML，上一版 ST 已保留。</p>':
         '<p class="empty">正在同步 ST…</p>'; props.textContent="";return;
     }
-    if (locate && followSelection && selected) {
-      const match=model.networks.find(n=>prefix()+n.target===selected || n.paths.flat().some(c=>prefix()+c.variable===selected) ||
-        (n.target && related(selected,prefix()+n.target)));
+    if (locate && followSelection && selected && !unit.startsWith("@")) {
+      // Prefer the actual writer, then a bound call port, then expressions
+      // and guards. Standalone function locals have no instance snapshot.
+      const hit=key=>key && related(selected,prefix()+key);
+      const match=model.networks.find(n=>hit(n.target)) ||
+        model.networks.find(n=>[n.inouts,n.outputs,n.observed].some(p=>Object.values(p||{}).some(hit)) ||
+          n.calls?.some(c=>c.ports.some(p=>hit(p.variable)))) ||
+        model.networks.find(n=>n.paths.flat().some(c=>hit(c.variable)) ||
+          model.references.slice(n.line-1,n.end_line).some(refs=>refs.some(key=>related(selected,key))));
       if (match && active!==match.id) {active=match.id; path=contactIndex=0;pin="";decorate();controls();toSource();}
     }
     const old=[...graph.querySelectorAll(".drawing")].map(el=>el.scrollLeft);
@@ -257,7 +272,7 @@ function createEditor() {
     $("xmlMode").setAttribute("aria-pressed",String(useXML));
     $("stMode").setAttribute("aria-pressed",String(!useXML));
     $("filename").textContent=useXML?"PLCopen LD · 保存为 ST":data.editor.name;
-    if (!useXML) {++xmlRequest;syncScroll();}
+    if (!useXML) syncScroll();
     state();
   }
   async function refreshXml() {
@@ -268,7 +283,7 @@ function createEditor() {
     try {
       const result=await call("export_ld",{source,format:"plcopen"});
       if (id!==xmlRequest || input.value!==source) return;
-      xml.value=result.xml; xmlSource=source;
+      xml.value=lastXml=result.xml; xmlSource=source;
       $("xmlMode").title="PLCopen LD 已同步 · 修改 XML 将重建 ST 和梯形图";
       showRecursion(result);
       state();
@@ -299,12 +314,14 @@ function createEditor() {
   $("stMode").onclick=()=>{language(false);toSource(true);};
   $("xmlReset").onclick=()=>{
     clearTimeout(xmlDebounce);++xmlRequest;
-    xmlPending=false;xmlSource=null;language(false);note();controls();paint(true);
+    xmlPending=false;xmlError=null;xml.value=lastXml;
+    $("xmlMode").title="PLCopen LD 已同步";
+    language(false);note();controls();paint(true);
   };
   xml.oninput=()=>{
     clearTimeout(xmlDebounce);
     const id=++xmlRequest;
-    xmlPending=true;note();paint(true);
+    xmlPending=true;xmlError=null;note();paint(true);
     xmlDebounce=setTimeout(async()=>{
       try {
         const result=await call("import",{xml:xml.value});
@@ -317,12 +334,18 @@ function createEditor() {
         }
         if (id!==xmlRequest) return;
         if (input.value!==answer.source) remember(input.value);
-        xmlPending=false; xmlSource=answer.source;
+        if (!answer.model.networks.length && answer.model.warnings.length)
+          throw Error(answer.model.warnings[0]);
+        xmlPending=false; xmlSource=answer.source;lastXml=xml.value;
+        $("xmlMode").title="PLCopen LD 已同步";
         showRecursion(result);
         draft(answer.source,answer,active);
         note("已从 XML 更新 ST 草稿与梯形图 · 未写入工程。");
       } catch(e) {
-        if (id===xmlRequest) problem(e);
+        if (id===xmlRequest) {
+          xmlError=input.value;$("xmlMode").title=e.message;
+          problem(e);state();
+        }
       }
     },260);
   };
@@ -365,15 +388,22 @@ function createEditor() {
   async function change(edit) {
     if (!synced() || locked) return;
     const v=++version;
-    const where=edit.op==="insert"?active+(row()?1:0):edit.op==="up"?active-1:edit.op==="down"?active+1:edit.to??active;
+    const where=["insert","insert_call"].includes(edit.op)?active+(row()?1:0):edit.op==="up"?active-1:edit.op==="down"?active+1:edit.to??active;
     locked=true; input.readOnly=true; state();
     try {
-      const answer=await call(edit.op==="portable"?"portable":"change",{source:input.value,unit,edit:{network:row()?.id??-1,path,contact:contactIndex,
+      const action=["portable","insert_call"].includes(edit.op)?edit.op:"change";
+      const answer=await call(action,{source:input.value,unit,edit:{network:row()?.id??-1,path,contact:contactIndex,
         source_sha256:model.source_sha256,...edit}});
       if (v!==version) return;
+      if (answer.xml) {
+        ++xmlRequest;xmlError=null;xmlSource=answer.source;
+        xml.value=lastXml=answer.xml;showRecursion(answer);
+        $("xmlMode").title="PLCopen LD 已同步";
+      }
       remember(input.value); draft(answer.source,answer,where);
       if (edit.op==="portable") {
-        const translated=[answer.jumps_translated?"跳转":"",answer.tail_calls_translated?"尾递归":""].filter(Boolean);
+        const translated=[answer.jumps_translated?"跳转":"",answer.tail_calls_translated?"尾递归":"",
+          answer.recurrences_translated?"单分支整数递推":""].filter(Boolean);
         note(translated.join("和")+"已转换为同一扫描内的循环，可撤销。请核对新程序并重新编译。");
       }
       $("editModal").close();
@@ -391,6 +421,69 @@ function createEditor() {
     return `<label>${label}<select id="${id}">${items.map(([k,caption])=>
       `<option value="${esc(k)}" ${k===current?"selected":""}>${esc(caption)}</option>`).join("")}</select></label>`;
   }
+  // This form is populated only from the current program's resolved call
+  // signatures. Recheck both the draft digest and all bindings on the server.
+  function callRequest() {
+    const edit={op:"insert_call",name:$("callName").value,inputs:{},outputs:{}};
+    for (const el of $("callPins").querySelectorAll("input")) {
+      const key=el.dataset.pin, value=el.value.trim();
+      if (el.dataset.group==="result") edit.result=value;
+      else if (value) edit[el.dataset.group][key]=value;
+    }
+    return edit;
+  }
+  function showPins(item,writable) {
+    const box=$("callPins");
+    box.replaceChildren();
+    function add(group,name,type,caption,write) {
+      const label=document.createElement("label");
+      label.textContent=caption+" · "+name+"  "+type;
+      const input=document.createElement("input"),options=document.createElement("datalist");
+      input.required=group!=="outputs";
+      input.autocomplete="off";input.spellcheck=false;
+      input.dataset.group=group;input.dataset.pin=name;
+      input.placeholder=!input.required?"可留空":write?"选择可写变量":"变量或表达式";
+      options.id="pins-"+group+"-"+name;
+      input.setAttribute("list",options.id);
+      for (const k of write?writable:Object.keys(model.types))
+        if (model.types[k]===type) options.append(new Option(k,k));
+      label.append(input,options);box.append(label);
+    }
+    for (const [pin,type] of Object.entries(item.inputs)) {
+      const ref=Object.hasOwn(item.inouts,pin);
+      add("inputs",pin,type,ref?"↔ 双向":"← 输入",ref);
+    }
+    for (const [pin,type] of Object.entries(item.outputs)) add("outputs",pin,type,"→ 输出",true);
+    if (item.result) add("result","OUT",item.result,"→ 返回值",true);
+    $("callHelp").textContent=(row()?"插入到网络 "+pad(active+1)+" 后，沿用所在分支。":"创建首个网络。")+
+      (item.external?"外部指令只核对声明，执行需要对应的库。":"双向引脚与返回值须连接不同的可写变量。");
+    const preview=()=>{
+      const req=callRequest(), args=[];
+      for (const k of Object.keys(item.inputs))
+        args.push((item.result?"":k+" := ")+(req.inputs[k]||"…"));
+      for (const [k,v] of Object.entries(req.outputs)) args.push(k+" => "+v);
+      $("callPreview").textContent=(item.result?(req.result||"…")+" := ":"")+item.name+"("+args.join(", ")+");";
+      $("formerror").textContent="";
+    };
+    box.oninput=preview;preview();
+  }
+  $("addCall").onclick=async()=>{
+    if (!synced() || locked || unit) return;
+    const base=version, network=row()?.id??-1;
+    try {
+      const {items,writable}=await call("call_palette",{source:input.value,edit:{network,source_sha256:model.source_sha256}});
+      if (base!==version || network!==(row()?.id??-1) || !synced() || locked || $("editModal").open) return;
+      if (!items.length) return note("请先在 ST 声明函数或功能块实例，也可以载入工程外部指令声明。",true);
+      op="insert_call";
+      $("modalTitle").textContent="插入指令";
+      const roles={block:"功能块",function:"函数",procedure:"过程"};
+      const list=items.map(i=>[i.name,roles[i.kind]+" · "+i.name+(i.type!==i.name?" ("+i.type+")":"")]);
+      $("fields").innerHTML=select("工程指令","callName",list)+
+        '<div id="callPins"></div><p id="callHelp"></p><pre id="callPreview" aria-label="生成的 ST 预览"></pre>';
+      $("callName").onchange=()=>showPins(items[$("callName").selectedIndex],writable);
+      $("callName").onchange();$("editModal").showModal();$("callName").focus();
+    } catch(e) {if(base===version) problem(e);}
+  };
   function wrapRequest() {
     const fields={};
     for (const el of $("wrapFields").querySelectorAll("input")) {
@@ -549,6 +642,7 @@ function createEditor() {
   }
   $("editform").onsubmit=e=>{
     e.preventDefault();
+    if (op==="insert_call") return change(callRequest());
     if (op==="wrap") return change(wrapRequest());
     let value=$("arg").value.trim();
     if (op==="port" || op==="instruction_name") return change({op,value,...level});
@@ -721,7 +815,8 @@ function createEditor() {
       const failed=report.runs.some(run=>run.summary.failed);
       const detail=f?"首处差异 "+f.scenario+"  #"+f.scan+"  "+f.elapsed_ms+" ms  "+f.signal+
         "  "+text(f.before,f.signal)+" → "+text(f.after,f.signal)+" · 共 "+report.differences+" 处差异":"所测接口值一致";
-      const conversions=(report.jumps_translated?" · 已转换 JMP":"")+(report.tail_calls_translated?" · 已转换尾递归":"");
+      const conversions=(report.jumps_translated?" · 已转换 JMP":"")+(report.tail_calls_translated?" · 已转换尾递归":"")+
+        (report.recurrences_translated?" · 已转换整数递推":"");
       note(title+conversions+" · "+detail+(failed?" · 有验收场景失败":" · 两版均通过场景验收"),!!f || failed);
     } catch(e) {problem(e);} finally {busy=false;state();}
   };

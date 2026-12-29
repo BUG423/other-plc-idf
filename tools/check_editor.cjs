@@ -142,6 +142,21 @@ async function checkControl(page) {
   await page.click("#unknownOnly");
   assert.equal(await page.locator("#signals .point").count(),0);
   await page.click("#unknownOnly");
+  await page.click("#captureBase");
+  await page.click("#next");
+  await page.click("#changedOnly");
+  assert.equal(await page.locator('.point[data-key="TARGET_G"] .previous').innerText(),"500 →");
+  assert.equal(await page.locator('.point[data-key="TARGET_G"] .value').innerText(),"700");
+  assert.equal(await page.locator('.point[data-key="REVERSE"] .previous').innerText(),"0 →");
+  assert.equal(await page.locator('.point[data-key="TOTAL_G"]').count(),0);
+  await page.fill("#filter","reverse");
+  assert.equal(await page.locator("#signals .point").count(),1);
+  await page.fill("#filter","");
+  await page.selectOption("#scenario",{index:1});
+  assert.equal(await page.innerText("#captureBase"),"设为基准");
+  assert.equal(await page.locator("#changedOnly").isDisabled(),true);
+  await page.selectOption("#scenario",{index:0});
+  await page.click("#captureBase");
   await row.locator('[data-region="1"]').click();
   await page.selectOption("#controlField", "to");
   assert.equal(await page.inputValue("#arg"),"3");
@@ -153,6 +168,7 @@ async function checkControl(page) {
   await page.click("#verify");
   await page.waitForFunction(()=>document.getElementById("ednote").textContent.includes("条断言"), null, {timeout:60000});
   assert.match(await row.locator(".ran").innerText(), /执行 2 次 · 120 → 350/);
+  assert.equal(await page.innerText("#captureBase"),"设为基准");
   assert.equal(await page.locator('.point[data-key="TOTAL_G"] .value').innerText(),"350");
   await page.click("#undo");
   await page.waitForFunction(()=>document.getElementById("draftgraph").textContent.includes("1 TO 3 DO"));
@@ -199,6 +215,10 @@ async function checkControl(page) {
   await page.waitForSelector("#ednote.warn");
   assert(await page.isDisabled("#save"));
   assert.equal(await draft.inputValue(),source);
+  assert.equal(await page.innerText("#syncState"),"XML 待修正");
+  await page.click("#xmlReset");
+  await page.click("#xmlMode");
+  assert.equal(await xml.inputValue(),original);
   await xml.fill(original.replace("<expression>3000</expression>","<expression>2999</expression>"));
   await page.waitForFunction(()=>document.getElementById("draft").value.includes("2999"));
   assert.match(await row.innerText(), /1 TO 3 DO/);
@@ -253,10 +273,32 @@ async function checkExchange(page) {
   const synced=value=>page.waitForFunction(s=>document.getElementById("xmlDraft").value.includes(s),value);
   const changed=value=>page.waitForFunction(s=>document.getElementById("draft").value.includes(s),value);
   await synced("<inOutVariables>");
+  assert.equal(await page.innerText("#syncState"),"ST · LD · XML 已同步");
+  await page.click("#addCall");
+  await page.selectOption("#callName","ADVANCE");
+  await page.fill('#callPins [data-pin="DELTA"]',"2");
+  await page.fill('#callPins [data-pin="COUNTN"]',"COUNTER");
+  await page.fill('#callPins [data-group="result"]',"COUNTER");
+  await submit();
+  await page.waitForFunction(()=>document.getElementById("formerror").textContent.length>0);
+  assert.equal(await draft.inputValue(),source);
+  await page.fill('#callPins [data-group="result"]',"STEPN");
+  assert.equal(await page.innerText("#callPreview"),"STEPN := ADVANCE(2, COUNTER);");
+  await submit();
+  await changed("STEPN := ADVANCE(2, COUNTER);");
+  await synced("<expression>2</expression>");
+  assert.equal(await page.locator("#draftgraph .network").count(),3);
+  await page.click("#undo");
+  await page.waitForFunction(s=>document.getElementById("draft").value===s,source);
+  await synced("<inOutVariables>");
   await page.waitForFunction(()=>Number(document.querySelector('.point[data-key="COUNTER"] .value')?.textContent)>0);
   const ref=page.locator('#draftgraph [data-pin="LAMP"]');
   assert.match(await ref.textContent(),/↔ LAMP +[01]/);
   assert.match(await page.locator("#draftgraph").innerText(),/COUNTN ↔ COUNTER/);
+  await page.click('.point[data-key="HEARTBEAT"]');
+  assert.equal(await page.locator("#draftgraph .chosen").getAttribute("data-id"),"1");
+  await page.click('.point[data-key="COUNTER"]');
+  assert.equal(await page.locator("#draftgraph .chosen").getAttribute("data-id"),"0");
   await ref.click();
   assert.match(await page.locator("#pinname option:checked").innerText(),/双向/);
   await page.fill("#arg","COUNTER");
@@ -325,7 +367,12 @@ async function checkExchange(page) {
   await synced("<expression>2</expression>");
   assert.equal(await page.locator("#draftgraph .ran").count(),0);
   await page.click("#portable");
-  await page.waitForSelector("#ednote.warn");
+  await changed("WHILE LDTail0Cursor <> N DO");
+  await synced("LDTAIL");
+  assert.match(await page.innerText("#ednote"),/整数递推/);
+  await page.click("#undo");
+  await changed("Down(N - 2)");
+  await synced('typeName="DOWN"');
   assert.match(await draft.inputValue(),/1 \+ Down\(N - 2\)/);
   await draft.fill((await draft.inputValue()).replace("1 + Down(N - 2)","Down(N - 2)"));
   await page.waitForFunction(()=>!document.getElementById("portable").hidden);
@@ -375,6 +422,7 @@ async function checkLive(page, receipt) {
   await old.goto(receipt.url);
   const active = () => Number(document.querySelector('.point[data-key="COUNTER"] .value')?.textContent) > 0;
   await old.waitForFunction(active);
+  await old.click("#captureBase");
   const draft = page.locator("#draft");
   await draft.fill((await draft.inputValue()).replace("+ 1;", "+ 3;"));
   await page.waitForFunction(() => document.getElementById("draftgraph").textContent.includes("COUNTER + 3"));
@@ -389,12 +437,17 @@ async function checkLive(page, receipt) {
   await old.waitForFunction(() => document.getElementById("draft").value.includes("+ 3;"));
   const point = '.point[data-key="COUNTER"] .value';
   assert.equal(await old.locator(point).innerText(), "未知");
+  assert.equal(await old.innerText("#captureBase"),"设为基准");
   await page.click('#numbers [data-line="7"]');
   await page.click("#play");
   const scan = Number((await page.locator("#scan").innerText()).slice(1));
   assert.equal(Number(await page.locator(point).innerText()), scan * 3);
   assert.equal(await page.locator("#linewatch .value").innerText(), "COUNTER = "+scan*3);
+  await page.click("#captureBase");
   await page.click("#play");
+  await page.waitForSelector('.point[data-key="COUNTER"] .previous');
+  assert.equal(await page.locator('.point[data-key="COUNTER"] .previous').innerText(),scan*3+" →");
+  await page.click("#changedOnly");
   // A delayed fetch must not keep an old frame looking live. A drag normally
   // freezes the DOM but may never prevent removal of unverified observations.
   let resume;
@@ -410,6 +463,8 @@ async function checkLive(page, receipt) {
     el.dispatchEvent(new DragEvent("dragstart",{bubbles:true,dataTransfer:new DataTransfer()})));
   assert.match(await page.locator("#status").innerText(),/拖动中/);
   await page.waitForFunction(()=>document.getElementById("status").textContent.includes("数据过期"));
+  assert.equal(await page.innerText("#changedOnly"),"只看变化 —");
+  assert.equal(await page.locator("#signals .previous").count(),0);
   assert.equal(await page.locator(point).innerText(),"未知");
   assert.equal(await page.locator("#linewatch .value").innerText(),"COUNTER = 未知");
   assert.equal(await page.locator("#draftgraph .ran").count(),0);
@@ -420,6 +475,8 @@ async function checkLive(page, receipt) {
   assert.equal(await page.locator("#linewatch .value").innerText(), "COUNTER = 未知");
   await page.context().setOffline(false);
   await page.waitForFunction(active);
+  await page.click("#clearBase");
+  assert.equal(await page.locator("#signals .previous").count(),0);
 }
 
 (async () => {

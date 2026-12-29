@@ -21,7 +21,13 @@
 .panehead strong {font-weight:600; color:var(--ink); overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
 .panehead b {font:700 12px var(--mono); color:var(--blue); letter-spacing:.4px}
 #ldside .panehead b {color:var(--green)}
-#insert,#wrap {color:var(--blue)}
+#insert,#wrap,#addCall {color:var(--blue)}
+#syncState {font-size:11px; color:var(--muted); white-space:nowrap}
+#syncState.synced {color:var(--green)}
+#syncState.warn {color:var(--warn); font-weight:600}
+#stside .panehead {container-type:inline-size}
+@container (max-width:410px) {#filename {display:none}}
+@container (max-width:290px) {#position {display:none}}
 #ldside .panehead {container-type:inline-size; gap:5px}
 @container (max-width:440px) {
   #ldside .panehead strong,#rungcount {display:none}
@@ -80,13 +86,17 @@
 #cancel {background:#e9eff4; color:var(--ink)}
 #formerror {color:#9c4221; overflow-wrap:anywhere; font-size:13px}
 #editModal p {font-size:13px}
-#wrapFields,.wrap-range {display:grid; grid-template-columns:1fr 1fr; gap:12px}
-#editModal :is(#wrapFields,.wrap-range) label {min-width:0; margin:12px 0 0}
+#wrapFields,.wrap-range,#callPins {display:grid; grid-template-columns:1fr 1fr; gap:12px}
+#editModal :is(#wrapFields,.wrap-range,#callPins) label {min-width:0; margin:12px 0 0;overflow-wrap:anywhere}
+#editModal #callPins {gap:0 12px}
+#editModal #callPins label:last-child:nth-child(odd) {grid-column:1/-1}
+#editModal #callPins input {min-width:0}
+@media (max-width:500px) {#editModal #callPins {grid-template-columns:1fr}}
 #editModal :is(#wrapFields,.wrap-range) :is(input,select) {min-width:0}
 #editModal #wrapFields label:only-child {grid-column:1 / -1}
-#wrapPreview {background:#f4f8fc; border-left:3px solid var(--blue); white-space:pre-wrap; overflow-wrap:anywhere;
+#wrapPreview,#callPreview {background:#f4f8fc; border-left:3px solid var(--blue); white-space:pre-wrap; overflow-wrap:anywhere;
   font:13px/1.6 var(--mono); padding:10px 12px; max-height:25vh; overflow:auto; margin-block:9px}
-#wrapHelp {color:var(--muted); line-height:1.55}
+#wrapHelp,#callHelp {color:var(--muted); line-height:1.55}
 @media(max-width:1100px){
   body:has(#studio:not([hidden])) {--dock:222px}
   #studio button {padding:4px 6px; font-size:12px}

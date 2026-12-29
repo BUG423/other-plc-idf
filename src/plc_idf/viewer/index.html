@@ -34,6 +34,11 @@
         <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></svg>
         <input type="search" placeholder="搜索变量或类型" id="filter" aria-label="搜索变量或类型" autocomplete="off">
       </label>
+      <div id="baselineTools" hidden>
+        <button id="captureBase" title="以当前显示的采样帧作为比较基准">设为基准</button>
+        <button id="changedOnly" aria-pressed="false" disabled>只看变化</button>
+        <button id="clearBase" aria-label="清除基准" title="清除基准" hidden>×</button>
+      </div>
     </div>
     <div id="signals"></div>
   </aside>

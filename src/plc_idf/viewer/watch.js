@@ -32,6 +32,10 @@ let frames = replay ? data.traces[0].frames : [];
 const historyFrames = [];
 let gap = false, hasSample = false;
 let currentFrame=null, onlyUnknown=false;
+// A browser-local, scan-end snapshot, never a source of current values.
+// Comparing two observations says nothing about transitions between them.
+let baseFrame=null, onlyChanged=false;
+function forgetBase() { baseFrame=null; onlyChanged=false; }
 // Active only during synchronous drawing of a particular FB definition.
 // Relative names in one instance must never resolve to another instance.
 let pointScope="";
@@ -58,26 +62,43 @@ const descriptions = {events:"本次扫描实际执行的已跟踪语句 · 数�
 function signals() {
   const query = $("filter").value.trim().toUpperCase();
   const missing=keys.filter(k=>!known(value(k))).length;
+  const comparable=baseFrame ? keys.filter(k=>known(baseFrame.values[k]) && known(value(k))) : [];
+  const changes=new Set(comparable.filter(k=>baseFrame.values[k]!==value(k)));
+  if (!comparable.length) onlyChanged=false;
+  $("baselineTools").hidden=data.mode==="offline";
+  $("captureBase").disabled=!currentFrame || missing===keys.length;
+  $("captureBase").textContent=baseFrame?"基准 #"+baseFrame.scan:"设为基准";
+  $("captureBase").title=baseFrame?"基准 #"+baseFrame.scan+" · 点击改用当前显示帧":"以当前显示的采样帧作为比较基准";
+  $("clearBase").hidden=!baseFrame;
+  $("changedOnly").disabled=!comparable.length;
+  $("changedOnly").textContent="只看变化"+(baseFrame?" "+(comparable.length?changes.size:"—"):"");
+  $("changedOnly").title=baseFrame?"两帧均有值 "+comparable.length+" / "+keys.length+" · 未知值不参与比较":"请先设置基准帧";
+  $("changedOnly").setAttribute("aria-pressed",String(onlyChanged));
   $("unknownOnly").textContent="未知 "+missing;
   $("unknownOnly").setAttribute("aria-pressed",String(onlyUnknown));
   $("unknownOnly").title=onlyUnknown?"显示全部接口":"仅查看未知接口 · 有值 "+(keys.length-missing)+" / "+keys.length;
   let html = "", count = 0;
   for (const [symbol,title,map] of groups) {
     const rows = Object.keys(map).filter(k => (!onlyUnknown || !known(value(k.toUpperCase()))) &&
+      (!onlyChanged || changes.has(k.toUpperCase())) &&
       (k.toUpperCase()+" "+map[k]).includes(query));
     if (!rows.length) continue;
     count += rows.length;
     html += `<div class="group"><b>${symbol}</b>${title}<span>${rows.length}</span></div>`;
     for (const name of rows) {
       const key = name.toUpperCase(), v = value(key);
+      const previous=changes.has(key)?text(baseFrame.values[key],key):"";
+      const hint=known(v)?(previous?previous+" → ":"")+text(v,key):
+        symbol==="?"?"仅声明，未绑定采样":!hasSample?(captions[quality]||"未采样"):"本帧没有有效值";
       html += `<button class="point ${selected===key?"selected":""}" data-key="${esc(key)}" draggable="${!!data.editor}"
-        aria-pressed="${selected===key}" title="${esc(name)} · ${esc(map[name])} · ${esc(text(v,key))}">
+        aria-pressed="${selected===key}" title="${esc(name)} · ${esc(map[name])} · ${esc(hint)}">
         <i class="lamp ${tone(v)}"></i><span class="name">${esc(name)}</span>
-        <span class="type">${esc(map[name])}</span>${tag(key)}</button>`;
+        <span class="type">${esc(map[name])}</span>
+        ${previous?'<span class="previous">'+esc(previous)+' →</span>':""}${tag(key)}</button>`;
     }
   }
-  $("total").textContent = query || onlyUnknown ? count+" / "+keys.length : keys.length;
-  $("signals").innerHTML = html || '<p class="empty">没有匹配的变量</p>';
+  $("total").textContent = query || onlyUnknown || onlyChanged ? count+" / "+keys.length : keys.length;
+  $("signals").innerHTML = html || '<p class="empty">'+(onlyChanged&&!changes.size?"可比较的接口均与基准相同":"没有匹配的变量")+'</p>';
 }
 
 // Resolve scalar comparisons only. Unknown inputs, unsupported expressions
@@ -559,10 +580,19 @@ $("seek").oninput = e=>seek(Number(e.target.value));
 $("prev").onclick = ()=>seek(index-1);
 $("next").onclick = ()=>seek(index+1);
 $("scenario").onchange = e=>{
+  forgetBase();
   pause(); frames = data.traces[e.target.selectedIndex].frames; index=0; render();
 };
 $("filter").oninput = signals;
-$("unknownOnly").onclick = ()=>{onlyUnknown=!onlyUnknown;signals();};
+$("unknownOnly").onclick = ()=>{onlyUnknown=!onlyUnknown;onlyChanged=false;signals();};
+$("captureBase").onclick = ()=>{
+  if (!currentFrame) return;
+  baseFrame={scan:currentFrame.scan, values:{...currentFrame.values}};
+  onlyChanged=onlyUnknown=false;
+  signals();
+};
+$("changedOnly").onclick=()=>{onlyChanged=!onlyChanged;onlyUnknown=false;signals();};
+$("clearBase").onclick=()=>{forgetBase();signals();};
 $("clear").onclick = ()=>{selected=""; line=0; render();};
 document.addEventListener("click", e=>{
   if (editor && e.composedPath().includes($("studio"))) return;
@@ -582,6 +612,7 @@ $("details").onclick = ()=>{
   const rows = {"来源":$("origin").textContent,"目标":data.target,[data.interfaces_only?"本机观察会话":"会话"]:run,
     "源码 SHA-256":data.source_sha256,"构建":data.build_hash,"程序":data.program_hash,"可执行文件":data.binary_sha256};
   if (replay) Object.assign(rows,{"报告创建时间":data.created_at,"场景 SHA-256":data.scenarios_sha256});
+  if (data.vendor_catalog_sha256) rows["厂商接口声明 SHA-256（未验证执行）"]=data.vendor_catalog_sha256;
   $("info").innerHTML = "<dl>"+Object.entries(rows).map(([k,v])=>`<dt>${k}</dt><dd>${esc(v||"未知")}</dd>`).join("")+
     "</dl>线圈和引脚显示采样值。通路由扫描末值推导，不能证明某条语句实际执行。"+
     (data.trace_sites?.length ? "执行轨迹仅涵盖已插桩语句。" : "")+
@@ -605,6 +636,7 @@ window.addEventListener("pageshow",expireSample);
 function ingest(item) {
   clearTimeout(expiryTimer); expiresAt=0;
   if (data.editor?.live && item.run_id && (item.run_id!==data.run_id || item.source_sha256!==data.source_sha256)) {
+    forgetBase();
     pause(); historyFrames.length=0; frames=[]; index=0; following=true;
     quality="replaced"; data.warnings.unshift("运行会话已更新，请导出未保存的草稿并刷新页面。");
     render(); return;

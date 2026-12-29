@@ -10,7 +10,7 @@
     </select>
     <button id="xmlout" title="将当前 ST 草稿导出为所选格式">导出 LD</button>
     <button id="download">导出 ST</button><button id="reload">重新载入</button>
-    <button id="portable" hidden title="将显式跳转或支持的尾递归转成同一扫描内的循环，更新草稿，可撤销">转换为 MatIEC ST</button>
+    <button id="portable" hidden title="将显式跳转或支持的递归转成同一扫描内的循环，更新草稿，可撤销">转换为 MatIEC ST</button>
     <span class="spacer"></span><span id="modified"></span>
     <button id="restartLocal" hidden>运行已保存版本</button>
     <button id="compare" hidden>校验 LD 往返</button>
@@ -22,7 +22,7 @@
     <div id="stside">
       <div class="panehead">
         <div class="languages"><button id="stMode" aria-pressed="true">ST</button><button id="xmlMode" aria-pressed="false" title="编辑 PLCopen XML，自动重建 ST 和 LD。保存时写 ST，布局和注释可能变化。">XML</button></div>
-        <strong id="filename"></strong><span class="spacer"></span><span id="position"></span>
+        <strong id="filename"></strong><span id="syncState" role="status"></span><span class="spacer"></span><span id="position"></span>
         <button id="xmlReset" hidden>放弃本次 XML 修改</button>
       </div>
       <textarea id="xmlDraft" aria-label="编辑 PLCopen XML" wrap="off" spellcheck="false" autocomplete="off" hidden></textarea>
@@ -35,7 +35,7 @@
     <div id="divider" role="separator" aria-label="调整编辑区宽度" aria-orientation="vertical" tabindex="0"></div>
     <div id="ldside">
       <div class="panehead"><b>LD</b><strong>梯形图</strong><select id="unitPick" aria-label="程序或功能块实例" hidden></select><span id="rungcount"></span><span class="spacer"></span>
-        <button id="wrap" disabled>＋ 分支 / 循环</button><button id="insert">＋ 网络</button>
+        <button id="addCall" disabled title="根据工程声明选择函数、过程或功能块实例并连接引脚">＋ 指令</button><button id="wrap" disabled>＋ 分支 / 循环</button><button id="insert">＋ 网络</button>
       </div>
       <div id="unitInfo" hidden></div>
       <div id="draftgraph" aria-label="编辑梯形图"></div>
