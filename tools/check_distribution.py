@@ -83,6 +83,9 @@ def main():
                 raise AssertionError(f"resource is not identical in checkout/sdist/wheel: {relative}")
             resource_hashes[relative] = hashlib.sha256(data).hexdigest()
         assert "examples/open_linux/boolean_ladder/main.st" in resource_hashes
+        structured_files = ("main.st", "scenarios.json", "plcidf.json", "README.md", "AGENTS.md")
+        for filename in structured_files:
+            assert f"examples/open_linux/structured/{filename}" in resource_hashes
         for asset in ("index.html", "watch.css", "watch.js", "edit.html", "edit.css", "edit.js"):
             name = "plc_idf/viewer/" + asset
             assert wheel_files[name] == sdist_files["src/" + name] == (ROOT / "src" / name).read_bytes()
@@ -109,6 +112,12 @@ def main():
         assert call("init", project, "--template", "motor", "--json")["ok"]
         assert call("-C", project, "check", "--json")["ok"]
         assert call("-C", project, "build", "--json")["status"] == "preview"
+        structured = work / "structured"
+        assert call("init", structured, "--template", "structured", "--json")["ok"]
+        assert call("-C", structured, "check", "--json")["ok"]
+        for filename in structured_files:
+            actual = hashlib.sha256((structured / filename).read_bytes()).hexdigest()
+            assert actual == resource_hashes[f"examples/open_linux/structured/{filename}"]
         missing = work / "missing-toolchain"
         assert call("-C", project, "doctor", "--toolchain-dir", missing, "--json", expected=1)["status"] == "unavailable"
         assert not missing.exists() and not (project / "build").exists()
@@ -132,7 +141,7 @@ def main():
         assert call("-C", application, "check", "--json")["ok"]
         assert call("-C", application, "build", "--json")["status"] == "preview"
         assert call("-C", application, "build", "--execute", "--json")["executed"] is True
-        verification = None
+        verification = structured_verification = None
         if args.toolchain_dir:
             verification = call("-C", project, "verify", "--trace", "--toolchain-dir",
                                 args.toolchain_dir.expanduser().resolve(), "--json")
@@ -142,6 +151,10 @@ def main():
             assert view["assertions_passed"] and view["build_hash"] == verification["build_hash"]
             assert verification["build"]["trace_sites"]
             assert "STARTUP_DELAY.ET" in page.read_text(encoding="utf-8")
+            structured_verification = call("-C", structured, "verify", "--trace", "--toolchain-dir",
+                                           args.toolchain_dir.expanduser().resolve(), "--json")
+            assert structured_verification["ok"] and structured_verification["build"]["trace_sites"]
+            assert structured_verification["summary"]["passed"] == 5
         report = {"schema": "plcidf.public-distribution-check.v1", "result": "passed",
                   "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                   "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
@@ -149,6 +162,7 @@ def main():
                   "wheel_files": sorted(wheel_files), "sdist_files": sorted(sdist_files),
                   "resource_hashes": resource_hashes, "installed_package": location,
                   "checks": checks, "verification": verification,
+                  "structured_verification": structured_verification,
                   "hardware_accessed": False, "device_firmware_compiled": False,
                   "source_revision": None, "note": "Temporary installation paths are removed after validation."}
         if args.dist_dir:

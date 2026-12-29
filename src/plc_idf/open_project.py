@@ -66,14 +66,21 @@ def _json_object(pairs):
 
 def create_open_project(path: str | Path, *, name: str | None = None,
                         cycle_ms: int = 20, template: str = "counter") -> OpenProjectCheck:
+    """Create a memory-only local project in an empty or new directory.
+
+    name defaults to the directory name. cycle_ms sets the task period in
+    milliseconds. The counter, motor and structured templates use only
+    packaged assets. Returns an offline check, raising ValueError on bad
+    arguments or OSError on file errors. Existing files are never replaced.
+    """
     root = Path(path).expanduser().resolve()
     project_name = name if name is not None else root.name
     if not isinstance(project_name, str) or not NAME.fullmatch(project_name):
         raise ValueError("project name must match [A-Za-z_][A-Za-z_0-9]*")
     if type(cycle_ms) is not int or not 1 <= cycle_ms <= 1000:
         raise ValueError("open-linux cycle_ms must be an integer in 1..1000")
-    if not isinstance(template, str) or template not in {"counter", "motor"}:
-        raise ValueError("open-linux template must be counter or motor")
+    if not isinstance(template, str) or template not in {"counter", "motor", "structured"}:
+        raise ValueError("open-linux template must be counter, motor or structured")
     if root.exists() and (not root.is_dir() or any(root.iterdir())):
         raise FileExistsError(f"refusing to overwrite nonempty project directory: {root}")
     assets = Path(__file__).resolve().parents[2]
@@ -88,12 +95,25 @@ def create_open_project(path: str | Path, *, name: str | None = None,
         "io": {"provider": "memory-only", "bindings": {}},
         "observables": {"COUNTER": "DINT", "HEARTBEAT": "BOOL"},
     }
-    scenarios = None
-    if template == "motor":
-        manifest["signals"] = validate_signals(MOTOR_SIGNALS)
+    scenario_text = None
+    instructions = PROJECT_AGENT_INSTRUCTIONS
+    if template in {"motor", "structured"}:
+        directory = f"examples/open_linux/{template}"
+        if template == "structured":
+            # The example manifest is the source of truth for the weight
+            # channels. All loops run within a scan, independent of period.
+            example = json.loads(runtime_asset(assets, f"{directory}/{MANIFEST}").read_text(encoding="utf-8"))
+            signals = example["signals"]
+            instructions = runtime_asset(assets, f"{directory}/AGENTS.md").read_text(encoding="utf-8")
+        else:
+            signals = MOTOR_SIGNALS
+        manifest["signals"] = validate_signals(signals)
         manifest["observables"] = dict(manifest["signals"]["outputs"])
-        scenarios = json.loads(runtime_asset(assets,
-            "examples/open_linux/motor/scenarios.json").read_text(encoding="utf-8"))
+        scenario_text = runtime_asset(assets, f"{directory}/scenarios.json").read_text(encoding="utf-8")
+        readme = runtime_asset(assets, f"{directory}/README.md").read_text(encoding="utf-8")
+        readme = readme.replace("20 ms", f"{cycle_ms} ms")
+    if template == "motor":
+        scenarios = json.loads(scenario_text)
         # The first scan is time zero. Keep the last pre-PT scan false and
         # the first scan at/after PT true, including non-default task periods.
         boundary = scenarios["scenarios"][0]["steps"]
@@ -110,15 +130,14 @@ def create_open_project(path: str | Path, *, name: str | None = None,
         for scenario in scenarios["scenarios"]:
             for index in wait_steps.get(scenario["name"], []):
                 scenario["steps"][index]["scans"] = math.ceil(60 / cycle_ms) + 1
+        scenario_text = json.dumps(scenarios, indent=2) + "\n"
     root.mkdir(parents=True, exist_ok=True)
     (root / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     (root / "main.st").write_text(source, encoding="utf-8")
-    (root / "AGENTS.md").write_text(PROJECT_AGENT_INSTRUCTIONS, encoding="utf-8")
-    if scenarios is not None:
-        (root / "scenarios.json").write_text(json.dumps(scenarios, indent=2) + "\n", encoding="utf-8")
-        readme = runtime_asset(assets, "examples/open_linux/motor/README.md").read_text(encoding="utf-8")
-        readme = readme.replace("20 ms", f"{cycle_ms} ms")
-        if cycle_ms != 20:
+    (root / "AGENTS.md").write_text(instructions, encoding="utf-8")
+    if scenario_text is not None:
+        (root / "scenarios.json").write_text(scenario_text, encoding="utf-8")
+        if template == "motor" and cycle_ms != 20:
             threshold_scan = math.ceil(60 / cycle_ms) + 1
             readme = readme.replace(
                 "For the boundary scenario scan 1\nis time 0: MOTOR is false through scan 3 (40 ms), then true on scan 4 (60 ms).",

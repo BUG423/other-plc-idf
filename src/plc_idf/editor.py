@@ -217,7 +217,7 @@ class Document:
 
     def dispatch(self, body):
         """Run one allowlisted editor action on a supplied draft, returning JSON data."""
-        from .edit_model import analyze, apply_edit
+        from .edit_units import analyze_unit, apply_unit_edit
         if not isinstance(body, dict):
             raise ValueError("无效的编辑请求")
         action = body.get("action")
@@ -245,13 +245,16 @@ class Document:
             if self.backend is None or self.manifest["schema_version"] != 2:
                 raise ValueError("仅 edit --verify 可对比本地场景")
             return self.compare(source, body.get("revision"), roundtrip=body.get("roundtrip") is True)
+        unit = body.get("unit", "")
+        if not isinstance(unit, str):
+            raise ValueError("无效的程序单元")
         if action == "change":
             if not isinstance(body.get("edit"), dict):
                 raise ValueError("缺少梯形图操作")
-            source = _source(apply_edit(source, body["edit"]))
+            source = _source(apply_unit_edit(source, body["edit"], unit))
         elif action != "analyze":
             raise ValueError("不支持的编辑操作")
-        return {"source": source, "model": analyze(source)}
+        return {"source": source, "model": analyze_unit(source, unit)}
 
 
 def _compare_views(left, right, roundtrip):

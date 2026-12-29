@@ -5,6 +5,11 @@ include examples/open_linux/motor/plcidf.json
 include examples/open_linux/motor/scenarios.json
 include examples/open_linux/motor/README.md
 include examples/open_linux/motor/AGENTS.md
+include examples/open_linux/structured/main.st
+include examples/open_linux/structured/plcidf.json
+include examples/open_linux/structured/scenarios.json
+include examples/open_linux/structured/README.md
+include examples/open_linux/structured/AGENTS.md
 include examples/open_linux/analog_hysteresis/main.st
 include examples/open_linux/analog_hysteresis/plcidf.json
 include examples/open_linux/analog_hysteresis/scenarios.json

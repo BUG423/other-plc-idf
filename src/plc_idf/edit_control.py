@@ -13,32 +13,50 @@ import re
 from .backends.watch import _WATCH_INT
 from .ladder import Expr, LadderError
 from .open_contract import INTEGER_RANGES, _RESERVED
-from .watch_logic import _ALWAYS, _IDENT, _Model, _Unsupported, _and, _require
+from .watch_logic import _IDENT, _Model, _Unsupported, _and, _require
 
 
 _CONTROLS = {"FOR": "END_FOR", "WHILE": "END_WHILE", "REPEAT": "END_REPEAT",
              "CASE": "END_CASE", "IF": "END_IF"}
 _LOOPS = {"FOR", "WHILE", "REPEAT"}
 _STOPS = {*_CONTROLS.values(), "UNTIL", "ELSE", "ELSIF", "END_PROGRAM", ""}
-_INTEGERS = INTEGER_RANGES | _WATCH_INT
+_INTEGERS = INTEGER_RANGES | {kind: _WATCH_INT[kind] for kind in ("SINT", "USINT")}
 _LABELS = {"condition": "条件", "selector": "选择表达式", "labels": "分支标签",
            "from": "起始值", "to": "终止值", "by": "步长"}
 
 
-def _intervals(parser, kind=None):
-    """Parse disjoint signed integer labels without expanding large ranges."""
+def _intervals(parser, kind=None, *, allow_symbols=False):
+    """Keep a symbolic label opaque and never enumerate a large range."""
+    def endpoint():
+        if not allow_symbols or not _IDENT.fullmatch(parser.peek()):
+            return parser._bound()
+        name = parser.take()
+        if parser.peek() == "#":
+            parser.take()
+            if _IDENT.fullmatch(parser.peek()):
+                parser.take()
+            else:
+                parser._bound()
+        else:
+            _require(name not in _RESERVED)
+        return None
+
     result = []
     while True:
-        lo = hi = parser._bound()
+        lo = hi = endpoint()
         if parser.peek() == "..":
             parser.take()
-            hi = parser._bound()
-        _require(lo <= hi and len(result) < 64)
-        if kind in _INTEGERS:
-            left, right = _INTEGERS[kind]
-            _require(left <= lo <= hi <= right)
-        _require(all(hi < start or lo > end for start, end in result))
-        result.append((lo, hi))
+            hi = endpoint()
+        _require(len(result) < 64)
+        if lo is None or hi is None:
+            result.append(None)
+        else:
+            _require(lo <= hi)
+            if kind in _INTEGERS:
+                left, right = _INTEGERS[kind]
+                _require(left <= lo <= hi <= right)
+            _require(all(not pair or hi < pair[0] or lo > pair[1] for pair in result))
+            result.append((lo, hi))
         if parser.peek() != ",":
             return result
         parser.take()
@@ -51,6 +69,7 @@ class _Controls(_Model):
         super().__init__(source)
         self.controls = []
         self.scope_sizes = {}
+        self.case_intervals = {}
 
     def _field(self, key, start, end, **extra):
         a, b = self.bounds(start, end)
@@ -203,25 +222,36 @@ class _Controls(_Model):
         selector, _ = self._expression_field("selector", {"OF"})
         name = self.words[start + 1] if self.at == start + 2 else None
         kind = None if selector.get("opaque") else self.expression_type
-        uncertain = bool(selector.get("opaque") or not name or
+        uncertain = bool(selector.get("opaque") or not name or self.is_dynamic(name) or
                          (kind not in _INTEGERS if self.types else not _IDENT.fullmatch(name)))
         self.take("OF")
         title = self.span(start, self.at, original=True)
-        seen = []
+        seen, regions = [], []
         while self.peek() not in _STOPS:
             label_start = self.at
-            labels = _intervals(self, kind)
+            labels = _intervals(self, kind, allow_symbols=True)
             _require(len(seen) + len(labels) <= 64 and
-                     all(b < c or a > d for a, b in labels for c, d in seen))
+                     all(not x or not y or x[1] < y[0] or x[0] > y[1] for x in labels for y in seen))
             seen.extend(labels)
+            uncertain |= None in labels
             field = self._field("labels", label_start, self.at)
+            self.case_intervals[field["start"]] = kind, labels, seen
             self.take(":")
             region = self._region("CASE", label_start, [selector, field], uncertain=uncertain)
+            regions.append(region)
             region["text"] = title + " · " + region["text"]
             active = (Expr("literal", True) if uncertain else
                       _and(parent, self._case_path(name, labels)))
             self._children(region, active, first, case_arm=True)
         _require(seen)
+        if None in seen:
+            # Unknown constants can alias other arms. Even a numeric arm
+            # parsed earlier must stop inferring power for this whole CASE.
+            for region in regions:
+                region.update(uncertain=True)
+                for field in region["fields"]:
+                    field.update(editable=False)
+            self.warnings.append(f"第 {selector['line']} 行 CASE 含符号标签，选择和标签保留为 ST。")
         if self.peek() == "ELSE":
             label_start = self.at
             self.take()
@@ -252,11 +282,13 @@ class _Controls(_Model):
             raise ValueError("控制字段不存在、含注释或仅可在 ST 中修改。")
         if key == "labels":
             parser = _Model(value)
+            kind, old, seen = self.case_intervals[field["start"]]
             try:
-                _intervals(parser)
+                labels = _intervals(parser, kind)
                 _require(not parser.peek())
+                _require(all(b < c or a > d for a, b in labels for c, d in seen if (c, d) not in old))
             except _Unsupported:
-                raise ValueError("CASE 标签须为互不重叠的整数或有序范围。") from None
+                raise ValueError("CASE 标签须为类型范围内的整数或有序区间，不能与其他分支重叠。") from None
         else:
             expected = "BOOL" if key == "condition" else self.types.get(region.get("counter"), "INTEGER")
             self.check_value(value, expected)

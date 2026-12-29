@@ -15,6 +15,8 @@ function createEditor() {
   let model=null, parsed=null, saved="", revision="", pending, version=0;
   let active=0, path=0, contactIndex=0, pin="", locked=false, busy=false;
   let history=[], future=[], lastTyped=0, previous="", dragging=null, op=null, level=0;
+  let unit="";
+  const prefix=()=>unit?unit+".":"";
   const row=()=>model?.networks[active], atom=()=>row()?.paths[path]?.[contactIndex];
   const synced=()=>model && parsed===input.value;
   const changed=()=>input.value!==saved;
@@ -44,6 +46,7 @@ function createEditor() {
     $("compare").textContent=changed()?"对比已保存版":"校验 LD 往返";
     $("compare").title=changed()?"逐扫描对比已保存 ST 与当前草稿的接口值":"将 ST 导出为 PLCopen LD 并重新导入，对比两份程序的每次扫描";
     $("xmlout").disabled=locked || !synced();
+    $("unitPick").disabled=locked || !synced();
     $("restartLocal").disabled=locked || changed() || !revision;
     $("restartLocal").title=changed()?"先保存 ST 再重新编译":"以初始状态重新启动本机程序";
     $("verify").textContent=busy?"验证中…":"验证草稿";
@@ -115,12 +118,16 @@ function createEditor() {
   function fromCursor() {
     const at=position();
     if (!synced()) return;
+    const here=model.units.filter(u=>u.line<=at && at<=u.end_line);
+    if (here.length && !here.some(u=>u.id===unit)) {
+      switchUnit(here[0].id,false);return;
+    }
     const cursor=Array.from(input.value.slice(0,input.selectionStart)).length;
     let index=model.networks.findIndex(n=>n.start<=cursor && cursor<n.end);
     if (index<0) index=model.networks.findIndex(n=>n.controls?.some(r=>r.line===at ||
       r.fields.some(f=>f.start<=cursor && cursor<=f.end)));
     if (index<0) index=model.networks.findIndex(n=>(at>=n.line && at<=n.end_line) || at===n.guard_line);
-    if (index>=0 && index!==active) choose(index,true);
+    if (index>=0 && index!==active && tab==="edit") choose(index,true);
   }
   function controls() {
     const n=row(), c=atom();
@@ -163,8 +170,8 @@ function createEditor() {
       graph.innerHTML='<p class="empty">正在同步 ST…</p>'; props.textContent="";return;
     }
     if (locate && followSelection && selected) {
-      const match=model.networks.find(n=>n.target===selected || n.paths.flat().some(c=>c.variable===selected) ||
-        (n.target && related(selected,n.target)));
+      const match=model.networks.find(n=>prefix()+n.target===selected || n.paths.flat().some(c=>prefix()+c.variable===selected) ||
+        (n.target && related(selected,prefix()+n.target)));
       if (match && active!==match.id) {active=match.id; path=contactIndex=0;pin="";decorate();controls();toSource();}
     }
     const old=[...graph.querySelectorAll(".drawing")].map(el=>el.scrollLeft);
@@ -172,7 +179,7 @@ function createEditor() {
     if (!same()) { values={}; hasSample=false; }
     try {
       graph.innerHTML=model.networks.map((n,i)=>{
-        const content=networkBody(n,graph.clientWidth-50,true);
+        const content=networkBody(n,graph.clientWidth-50,true,prefix());
         return `<div class="network ${i===active?"chosen":""} ${n.editable?"":"locked"}" data-id="${i}">
           <div class="idx" draggable="${n.can_up||n.can_down}" title="拖动编号调整同级网络"><b>${pad(i+1)}</b><small>L${n.line}</small></div>
           <div class="drawing">${content}</div></div>`;
@@ -188,19 +195,41 @@ function createEditor() {
   }
   function accept(answer, select=null) {
     model=answer.model; parsed=answer.source;
+    unit=model.unit;
+    const picker=$("unitPick");
+    picker.replaceChildren(...model.units.map(u=>new Option(u.id?u.name+" · "+u.id:u.name,u.id)));
+    picker.value=unit; picker.hidden=model.units.length<2;
+    $("unitInfo").hidden=!unit;
+    if (unit) {
+      const current=model.units.find(u=>u.id===unit);
+      const count=model.units.filter(u=>u.name===current.name).length;
+      $("unitInfo").textContent="观察 "+unit+" · 修改 "+current.name+" 定义会影响全部 "+count+" 个实例";
+    }
     active=Math.max(0,Math.min(select??active,model.networks.length-1));
     path=contactIndex=0;pin=""; selected="";
     decorate(); controls(); paint(tab==="edit",true);
     if (select!==null) toSource(); else fromCursor();
     if (model.warnings.length) note(model.warnings.slice(0,2).join(" "),true);
   }
-  async function analyze() {
+  async function analyze(select=null) {
     const v=++version;
     try {
-      const result=await call("analyze",{source:input.value});
-      if (v===version) accept(result);
-    } catch(e) {if (v===version) {graph.textContent="";problem(e);}}
+      const result=await call("analyze",{source:input.value,unit});
+      if (v===version) accept(result,select);
+    } catch(e) {
+      if (v!==version) return;
+      // A text edit may remove or rename an instance. Return to MAIN without
+      // overwriting the draft or keeping values from the vanished binding.
+      if (unit) {unit="";await analyze(0);problem(e);return;}
+      graph.textContent="";problem(e);
+    }
   }
+  function switchUnit(id,locate) {
+    if (!synced() || locked || unit===id) return;
+    unit=id;active=0;parsed=null;paint(true);
+    analyze(locate?0:null);
+  }
+  $("unitPick").onchange=e=>switchUnit(e.target.value,true);
   function remember(old) {
     history.push(old);
     if (history.length>80) history.shift();
@@ -224,7 +253,7 @@ function createEditor() {
     const where=edit.op==="insert"?active+(row()?1:0):edit.op==="up"?active-1:edit.op==="down"?active+1:edit.to??active;
     locked=true; input.readOnly=true; state();
     try {
-      const answer=await call("change",{source:input.value,edit:{network:row()?.id??-1,path,contact:contactIndex,
+      const answer=await call("change",{source:input.value,unit,edit:{network:row()?.id??-1,path,contact:contactIndex,
         source_sha256:model.source_sha256,...edit}});
       if (v!==version) return;
       remember(input.value); draft(answer.source,answer,where);
@@ -251,7 +280,8 @@ function createEditor() {
     if (id==="coil" && n.kind!=="coil") return change({op:id,value:n.kind==="set"?"reset":"set"});
     op=id;level=regionIndex;
     const names=Object.keys(model.types);
-    const bits=[...names.filter(name=>model.types[name]==="BOOL"),...keys.filter(k=>types.get(k)==="BOOL")];
+    const bits=[...names.filter(name=>model.types[name]==="BOOL"),
+      ...keys.filter(k=>types.get(k)==="BOOL" && k.startsWith(prefix())).map(k=>k.slice(prefix().length))];
     const titles={target:"修改赋值目标",rhs:"修改赋值表达式",guard:"编辑分支条件",pin:"编辑功能块引脚",
       control:"修改 "+(n?.controls?.[level]?.kind||"")+" 控制条件",jump:"修改控制跳转",island:"编辑保留的 ST 块",
       replace:"替换触点",series:"串联触点",parallel:"并联支路",insert:"插入网络",coil:"转换为锁存线圈"};
@@ -358,6 +388,8 @@ function createEditor() {
     const to=e.target.closest("[data-id]")?.dataset.id;
     if (!from || to==null) return;
     if (!from.key) {if (from.network!==Number(to)) change({network:from.network,op:"move",to:Number(to)});return;}
+    if (!from.key.startsWith(prefix())) return note("请拖入当前实例内的变量。",true);
+    from.key=from.key.slice(prefix().length);
     const slot=slotOf(e), coil=e.target.closest("[data-coil]"), pin=e.target.closest("[data-pin]")?.dataset.pin;
     choose(Number(to),false,slot,pin);
     const action=pin?"pin":coil?"target":slot?"replace":e.shiftKey?"parallel":atom()?"series":"rhs";

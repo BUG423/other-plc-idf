@@ -117,7 +117,6 @@ class _Editor(_Controls):
         jump_options = ["RETURN"]
         if any(c["kind"] in _LOOPS for c in self.controls):
             jump_options.append("EXIT")
-        uncertain = any(c.get("uncertain") for c in self.controls)
         while self.peek() not in _STOPS:
             if case_arm and (re.match(r"[+\-0-9]", self.peek()) or
                              self.words[self.at + 1:self.at + 2] in ([":"], [","], [".."], ["#"])):
@@ -151,7 +150,7 @@ class _Editor(_Controls):
                     _require(not _BOUNDARIES.intersection(self.words[start:self.at]))
             begin, last = self.bounds(start, self.at)
             n = self.networks[index]
-            n.update(controls=self.controls.copy(), jump_options=jump_options, flow_unknown=uncertain)
+            n.update(controls=self.controls.copy(), jump_options=jump_options)
             rhs = ""
             editable = n["kind"] != "st"
             effective = n["paths"] if editable else None
@@ -268,8 +267,9 @@ class _Editor(_Controls):
 
         early_return = False
         for n in self.networks:
-            if early_return or n["flow_unknown"]:
-                n.update(flow_unknown=True, effective_paths=None, supply_paths=None)
+            n["flow_unknown"] = early_return or any(c.get("uncertain") for c in n["controls"])
+            if n["flow_unknown"]:
+                n.update(effective_paths=None, supply_paths=None)
                 n.pop("guard_paths", None)
             if n["target"] == "RETURN" or (n["kind"] == "st" and
                     {"RETURN", "JMP", "GOTO"}.intersection(_Model(n["text"]).words)):

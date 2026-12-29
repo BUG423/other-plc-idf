@@ -1,0 +1,51 @@
+{
+  "schema": "plcidf.scenarios.v1",
+  "scenarios": [
+    {
+      "name": "full_tray_three_additions",
+      "steps": [
+        {"scans": 1, "inputs": {"MODE": 0, "A_G": 120, "B_G": 230, "C_G": 350, "TARGET_G": 500, "REVERSE": false}, "expect": {"COUNTED": 3, "TOTAL_G": 700, "PEAK_G": 350, "REACHED": true, "VALID": true}},
+        {"scans": 1, "inputs": {"REVERSE": true, "TARGET_G": 700}, "expect": {"COUNTED": 3, "TOTAL_G": 700, "PEAK_G": 350, "REACHED": true, "VALID": true}},
+        {"scans": 2, "inputs": {"TARGET_G": 701}, "expect": {"COUNTED": 3, "TOTAL_G": 700, "PEAK_G": 350, "REACHED": false, "VALID": true}}
+      ]
+    },
+    {
+      "name": "exit_before_excess",
+      "steps": [
+        {"scans": 1, "inputs": {"MODE": 1, "A_G": 120, "B_G": 230, "C_G": 350, "TARGET_G": 500, "REVERSE": false}, "expect": {"COUNTED": 2, "TOTAL_G": 350, "PEAK_G": 230, "REACHED": false, "VALID": true}},
+        {"scans": 1, "inputs": {"TARGET_G": 700}, "expect": {"COUNTED": 3, "TOTAL_G": 700, "PEAK_G": 350, "REACHED": true, "VALID": true}},
+        {"scans": 1, "inputs": {"TARGET_G": 119}, "expect": {"COUNTED": 0, "TOTAL_G": 0, "PEAK_G": 0, "REACHED": false, "VALID": true}},
+        {"scans": 1, "inputs": {"REVERSE": true, "TARGET_G": 580}, "expect": {"COUNTED": 2, "TOTAL_G": 580, "PEAK_G": 350, "REACHED": true, "VALID": true}}
+      ]
+    },
+    {
+      "name": "while_and_repeat_at_zero",
+      "steps": [
+        {"scans": 1, "inputs": {"MODE": 2, "A_G": 120, "B_G": 230, "C_G": 350, "TARGET_G": 0, "REVERSE": false}, "expect": {"COUNTED": 0, "TOTAL_G": 0, "PEAK_G": 0, "REACHED": true, "VALID": true}},
+        {"scans": 1, "inputs": {"MODE": 3}, "expect": {"COUNTED": 1, "TOTAL_G": 120, "PEAK_G": 120, "REACHED": true, "VALID": true}},
+        {"scans": 1, "inputs": {"TARGET_G": 350}, "expect": {"COUNTED": 2, "TOTAL_G": 350, "PEAK_G": 230, "REACHED": true, "VALID": true}},
+        {"scans": 1, "inputs": {"MODE": 2, "TARGET_G": 351}, "expect": {"COUNTED": 3, "TOTAL_G": 700, "PEAK_G": 350, "REACHED": true, "VALID": true}},
+        {"scans": 1, "inputs": {"TARGET_G": 701}, "expect": {"COUNTED": 3, "TOTAL_G": 700, "PEAK_G": 350, "REACHED": false, "VALID": true}}
+      ]
+    },
+    {
+      "name": "invalid_mode_clears_and_recovers",
+      "steps": [
+        {"scans": 1, "inputs": {"MODE": 0, "A_G": 12, "B_G": 34, "C_G": 56, "TARGET_G": 10, "REVERSE": true}, "expect": {"COUNTED": 3, "TOTAL_G": 102, "PEAK_G": 56, "REACHED": true, "VALID": true}},
+        {"scans": 1, "inputs": {"MODE": -1}, "expect": {"COUNTED": 0, "TOTAL_G": 0, "PEAK_G": 0, "REACHED": false, "VALID": false}},
+        {"scans": 1, "inputs": {"MODE": 4, "TARGET_G": 0}, "expect": {"COUNTED": 0, "TOTAL_G": 0, "PEAK_G": 0, "REACHED": false, "VALID": false}},
+        {"scans": 1, "inputs": {"MODE": 3}, "expect": {"COUNTED": 1, "TOTAL_G": 56, "PEAK_G": 56, "REACHED": true, "VALID": true}}
+      ]
+    },
+    {
+      "name": "clamps_and_empty_items",
+      "steps": [
+        {"scans": 1, "inputs": {"MODE": 0, "A_G": -32768, "B_G": 32767, "C_G": 1001, "TARGET_G": 32767, "REVERSE": false}, "expect": {"COUNTED": 3, "TOTAL_G": 2000, "PEAK_G": 1000, "REACHED": false, "VALID": true}},
+        {"scans": 1, "inputs": {"A_G": 1000}, "expect": {"COUNTED": 3, "TOTAL_G": 3000, "PEAK_G": 1000, "REACHED": true, "VALID": true}},
+        {"scans": 1, "inputs": {"MODE": 2, "TARGET_G": -1}, "expect": {"COUNTED": 0, "TOTAL_G": 0, "PEAK_G": 0, "REACHED": true, "VALID": true}},
+        {"scans": 1, "inputs": {"A_G": 0, "B_G": 0, "C_G": 0, "TARGET_G": 100}, "expect": {"COUNTED": 3, "TOTAL_G": 0, "PEAK_G": 0, "REACHED": false, "VALID": true}},
+        {"scans": 1, "inputs": {"MODE": 3}, "expect": {"COUNTED": 3, "TOTAL_G": 0, "PEAK_G": 0, "REACHED": false, "VALID": true}}
+      ]
+    }
+  ]
+}

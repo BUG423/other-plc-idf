@@ -32,12 +32,15 @@ let frames = replay ? data.traces[0].frames : [];
 const historyFrames = [];
 let gap = false, hasSample = false;
 let currentFrame=null, onlyUnknown=false;
+// Active only during synchronous drawing of a particular FB definition.
+// Relative names in one instance must never resolve to another instance.
+let pointScope="";
 let quality = replay ? "replay" : "starting", age = 0, values = {};
 const known = v => v !== null && v !== undefined;
 const tone = v => !known(v) ? "warn" : typeof v === "number" ? "num" : v ? "on" : "off";
 const text = (v, key) => !known(v) ? "未知" : typeof v === "boolean" ? (v ? "1" : "0") :
-  String(v) + (types.get(key) === "TIME" ? " ms" : "");
-const value = key => values[key] ?? null;
+  String(v) + (types.get(pointScope+key) === "TIME" ? " ms" : "");
+const value = key => values[pointScope+key] ?? null;
 const tag = key => `<span class="value ${tone(value(key))}">${esc(text(value(key),key))}</span>`;
 const pad = n => String(n).padStart(2,"0");
 const healthy = () => ["running","completed","stopped","replay"].includes(quality);
@@ -81,7 +84,7 @@ function signals() {
 // and ambiguous numeric operations cannot assert a path. No eval or ST VM.
 function operand(raw) {
   const s = raw.trim();
-  if (types.has(s)) return types.get(s) === "TIME" ? null : value(s);
+  if (types.has(pointScope+s)) return types.get(pointScope+s) === "TIME" ? null : value(s);
   if (/^(TRUE|FALSE)$/.test(s)) return s==="TRUE";
   if (/^[+-]?\d+(?:\.\d+)?(?:E[+-]?\d+)?$/.test(s) && Number.isFinite(+s)) return +s;
   const mod = /^\(\s*([A-Z_]\w*)\s+MOD\s+(\d+)\s*\)$/.exec(s);
@@ -94,7 +97,7 @@ function contact(c) {
   if (!c.op) return typeof value(c.variable) === "boolean" ? value(c.variable) : null;
   let a = operand(c.left), b = operand(c.right);
   if (!known(a) || !known(b) || typeof a !== typeof b) return null;
-  if ([types.get(c.left),types.get(c.right)].includes("REAL")) {
+  if ([types.get(pointScope+c.left),types.get(pointScope+c.right)].includes("REAL")) {
     a = Math.fround(a); b = Math.fround(b);
     if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
   }
@@ -142,9 +145,9 @@ function inspect() {
 const label = (x,y,s,cls="",anchor="middle") =>
   `<text x="${x}" y="${y}" class="${cls}" text-anchor="${anchor}">${esc(s)}</text>`;
 const wire = (x,y,x2,y2,v) => `<path d="M${x} ${y} L${x2} ${y2}" class="wire ${tone(v)}"/>`;
-const picked = key => selected && selected===key ? "picked" : "";
+const picked = key => selected && selected===pointScope+key ? "picked" : "";
 function element(key, content, hint) {
-  const interactive = types.has(key) ? `data-key="${esc(key)}"` : "";
+  const interactive = types.has(pointScope+key) ? `data-key="${esc(pointScope+key)}"` : "";
   return `<g ${interactive}><title>${esc(hint)}</title>${content}</g>`;
 }
 function drawContact(c,x,y) {
@@ -262,13 +265,13 @@ function drawing(r, available) {
 
 // Only a matching compiler site with the same source position may contribute
 // an execution count. A missing event in a truncated scan proves nothing.
-function executions(n) {
+function executions(n,prefix) {
   if (!hasSample || !currentFrame?.trace || !data.trace_sites || n.start==null) return "";
   if (n.column==null) {
     const prefix=Array.from(data.source).slice(0,n.start).join("");
     n.column=Array.from(prefix.slice(prefix.lastIndexOf("\n")+1)).length+1;
   }
-  const site=data.trace_sites.find(s=>s.line===n.line && s.column===n.column && s.target===n.target);
+  const site=data.trace_sites.find(s=>s.line===n.line && s.column===n.column && s.target===prefix+n.target);
   if (!site) return "";
   const events=currentFrame.trace.filter(ev=>ev.site===site.site);
   const partial=currentFrame.trace_dropped>0;
@@ -290,17 +293,18 @@ function controlHeader(n, editable=false) {
       `<span title="${title}">${content}</span>`;
   }).join('<i>›</i>');
 }
-function networkBody(n,width,editable=false) {
-  const parts=[controlHeader(n,editable),executions(n)];
+function networkBody(n,width,editable=false,prefix="") {
+  const parts=[controlHeader(n,editable),executions(n,prefix)];
   const status=hasSample;
   if (n.flow_unknown) {
     parts.push('<span class="uncertain">路径未推导</span>');
     hasSample=false;
   }
   try {
+    pointScope=prefix;
     const header=parts.filter(Boolean).join("");
     return (header?'<div class="scope">'+header+"</div>":"")+drawing(n,width);
-  } finally {hasSample=status;}
+  } finally {hasSample=status;pointScope="";}
 }
 function ladder() {
   const gutter = window.innerWidth<=760?43:window.innerWidth<=980?52:72;

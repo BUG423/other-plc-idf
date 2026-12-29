@@ -9,7 +9,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const { spawn, execFileSync } = require("node:child_process");
-const { mkdtempSync, rmSync, readFileSync } = require("node:fs");
+const { mkdtempSync, rmSync, readFileSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { once } = require("node:events");
@@ -60,6 +60,13 @@ async function checkDraft(page, sourceFile) {
   const draft = page.locator("#draft");
   const ready = () => rung.locator("[data-contact]").first().waitFor({ state: "attached" });
   const line = page.locator("#linewatch");
+  const download = page.waitForEvent("download");
+  await page.click("#xmlout");
+  const xml = readFileSync(await (await download).path(),"utf8");
+  assert(xml.includes('typeName="TON"') && xml.includes('typeName="R_TRIG"'));
+  await page.click("#compare");
+  await page.waitForFunction(() => document.getElementById("ednote").textContent.includes("所测接口值一致"), null, {timeout:60000});
+  assert.match(await page.locator("#ednote").innerText(), /75 次扫描 · 7 个接口/);
   await page.click('.point[data-key="FAULTED"]');
   await page.click('#numbers [data-line="25"]');
   assert.equal(await page.locator("#draftgraph .chosen").getAttribute("data-id"), "4");
@@ -82,6 +89,9 @@ async function checkDraft(page, sourceFile) {
   await ready();
   await draft.fill(source.replace("T#60ms", "T#100ms"));
   await page.waitForFunction(() => document.getElementById("draftgraph").textContent.includes("T#100ms"));
+  await page.click("#compare");
+  await page.waitForFunction(() => document.getElementById("ednote").textContent.includes("首处差异"), null, {timeout:60000});
+  assert.match(await page.locator("#ednote").innerText(), /#4\s+60 ms\s+MOTOR\s+1 → 0/);
   await page.click("#verify");
   await page.waitForFunction(() => document.getElementById("ednote").textContent.includes("条断言"), null, { timeout: 60000 });
   assert.equal(await page.locator("#scenario-state").textContent(), "失败");
@@ -95,6 +105,54 @@ async function checkDraft(page, sourceFile) {
   await page.click('[data-tab="edit"]');
   await page.setViewportSize({ width: 390, height: 844 });
   assert(await draft.isVisible() && await rung.isVisible());
+}
+
+async function checkControl(page) {
+  const draft = page.locator("#draft");
+  const source = await draft.inputValue();
+  const row = page.locator('#draftgraph [data-id="11"]');
+  assert.match(await row.locator(".ran").innerText(), /执行 3 次 · 120 → 350 → 700/);
+  assert.equal(await page.locator("#draftgraph .jump").count(),2);
+  assert.equal(await page.locator("#unknownOnly").innerText(),"未知 0");
+  await page.click("#unknownOnly");
+  assert.equal(await page.locator("#signals .point").count(),0);
+  await page.click("#unknownOnly");
+  await row.locator('[data-region="1"]').click();
+  await page.selectOption("#controlField", "to");
+  assert.equal(await page.inputValue("#arg"),"3");
+  await page.fill("#arg","2");
+  await page.click('#editform [type="submit"]');
+  await page.waitForFunction(()=>document.getElementById("draft").value.includes("FOR IDX := 1 TO 2 DO"));
+  assert.equal(await draft.inputValue(), source.replace("1 TO 3 DO","1 TO 2 DO"));
+  assert.equal(await row.locator(".ran").count(),0);
+  await page.click("#verify");
+  await page.waitForFunction(()=>document.getElementById("ednote").textContent.includes("条断言"), null, {timeout:60000});
+  assert.match(await row.locator(".ran").innerText(), /执行 2 次 · 120 → 350/);
+  assert.equal(await page.locator('.point[data-key="TOTAL_G"] .value').innerText(),"350");
+  await page.click("#undo");
+  await page.waitForFunction(()=>document.getElementById("draftgraph").textContent.includes("1 TO 3 DO"));
+  assert.equal(await draft.inputValue(),source);
+  await draft.fill(source.replace("0..1:", "0, 1:"));
+  await page.waitForFunction(()=>document.getElementById("draftgraph").textContent.includes("0, 1:"));
+  await row.locator('[data-region="0"]').click();
+  await page.selectOption("#controlField","labels");
+  await page.fill("#arg","0..1");
+  await page.click('#editform [type="submit"]');
+  await page.waitForFunction(s=>document.getElementById("draft").value===s,source);
+}
+
+async function checkInstances(page) {
+  for (const [key, expected] of [["FIRST", "1"], ["SECOND", "0"]]) {
+    await page.selectOption("#unitPick",key);
+    await page.waitForFunction(k=>document.getElementById("unitInfo").textContent.includes(k),key);
+    assert.match(await page.locator("#unitInfo").innerText(), /2 个实例/);
+    assert.match(await page.locator("#linewatch").innerText(), new RegExp(key+"\\.BITOUT = "+expected));
+    assert.equal(await page.locator(`#draftgraph [data-key="${key}.BITOUT"]`).count(),1);
+  }
+  await page.click('[data-op="toggle"]');
+  await page.waitForFunction(()=>document.getElementById("draft").value.includes("BITOUT := NOT BITIN;"));
+  assert.equal(await page.locator("#draftgraph .ran").count(),0);
+  assert.equal(await page.inputValue("#unitPick"),"SECOND");
 }
 
 async function checkLive(page, receipt) {
@@ -133,13 +191,26 @@ async function checkLive(page, receipt) {
   const browser = await chromium.launch({ headless: true, channel: process.env.PLCIDF_BROWSER_CHANNEL || undefined });
   const root = mkdtempSync(join(tmpdir(), "plcidf-editor-"));
   try {
-    for (const template of ["motor", "counter"]) {
+    for (const template of ["motor", "counter", "structured","instances"]) {
       const dir = join(root, template);
-      execFileSync(cli, ["init", dir, "--template", template, "--json"], { env, timeout: 30000 });
+      execFileSync(cli, ["init", dir, "--template", template==="instances"?"counter":template, "--json"], { env, timeout: 30000 });
       if (template === "motor") await session(browser, dir, "--verify", p => checkDraft(p, join(dir, "main.st")));
-      else await session(browser, dir, "--live", checkLive);
+      else if (template === "counter") await session(browser, dir, "--live", checkLive);
+      else if (template === "structured") await session(browser, dir, "--verify", checkControl);
+      else {
+        const file=join(dir,"main.st");
+        const source=readFileSync(file,"utf8");
+        // Non-retained BOOLs in a 20 ms memory task, inverse instance inputs.
+        writeFileSync(file,`FUNCTION_BLOCK MIRROR
+VAR_INPUT BITIN : BOOL; END_VAR
+VAR_OUTPUT BITOUT : BOOL; END_VAR
+BITOUT := BITIN;
+END_FUNCTION_BLOCK
+`+source.replace("END_VAR","FIRST, SECOND : MIRROR;\nEND_VAR\nFIRST(BITIN:=TRUE); SECOND(BITIN:=FALSE);"));
+        await session(browser,dir,"--live",checkInstances);
+      }
     }
-    console.log("ST/LD editing, drag, replay, trace, local restart and stale tabs passed");
+    console.log("ST/LD editing, XML, comparison, control regions, instances, live restart and stale tabs passed");
   } finally {
     await browser.close();
     rmSync(root, { recursive: true, force: true });

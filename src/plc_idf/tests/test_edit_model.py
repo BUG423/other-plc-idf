@@ -506,3 +506,64 @@ def test_real_control_graph_roundtrip_and_edited_behavior(real_toolchain, tmp_pa
     assert replay(draft) == original
     edited = change(draft, "control", 2, level=1, field="to", value="4")
     assert replay(edited) == [20 if v == 16 else v for v in original]
+
+
+def _island(source, value, index=1):
+    return change(source, "island", index, source_sha256=analyze(source)["source_sha256"], value=value)
+
+
+ISLAND = ("PROGRAM MAIN\r\nVAR a, q, r: BOOL; END_VAR\r\n"
+          "IF a THEN\r\n    q := a;\r\n    r := Vendor(q); // 保留尾注\r\n"
+          "    q := r;\r\nELSE\r\n    r := FALSE;\r\nEND_IF;\r\nEND_PROGRAM")
+
+
+def test_island_replacement_preserves_surrounding_regions_and_can_split_networks():
+    replacement = ("IF q THEN r := TRUE; ELSE r := FALSE; END_IF;\r\n"
+                   "    q := NOT (* END_IF; PROGRAM *) r;")
+    edited = _island(ISLAND, replacement)
+    assert edited == ISLAND.replace("r := Vendor(q);", replacement)
+    nodes = analyze(edited)["networks"]
+    assert all(n["editable"] for n in nodes)
+    assert [n["kind"] for n in nodes] == ["coil", "set", "reset", "coil", "coil", "reset"]
+    assert [c["kind"] for c in nodes[2]["controls"]] == ["IF", "ELSE"]
+    opaque = "r := another('END_IF; END_PROGRAM;');"
+    assert _island(ISLAND, opaque) == ISLAND.replace("r := Vendor(q);", opaque)
+    loop = "WHILE x DO q := unknown(x); END_WHILE;"
+    assert _island(loop, "EXIT;", 0) == loop.replace("q := unknown(x);", "EXIT;")
+    with pytest.raises(ValueError, match="摘要"):
+        change(ISLAND, "island", 1, value="r := q;")
+    with pytest.raises(ValueError, match="变化"):
+        change(ISLAND, "island", 1, source_sha256="0"*64, value="r := q;")
+    with pytest.raises(ValueError, match="保留"):
+        _island(ISLAND, "q := r;", 0)
+
+
+@pytest.mark.parametrize("replacement", [
+    "", "r := q", "r := q; // hide tail", "r := q; (* hide", "r := 'bad;",
+    "r := q; ELSE q := a;", "r := q; END_IF; IF NOT a THEN r := q;",
+    "IF q THEN r := a;", "r := q END_IF;", "r := q; END_PROGRAM PROGRAM other;",
+    "VAR x: BOOL; END_VAR x := a;", "EXIT;", "r := vendor(q;", "r := q);",
+    "2: r := a;", "{external} r := q;", "r := q; (* *) END_CASE;",
+])
+def test_island_rejects_unbalanced_control_or_neighbour_capture(replacement):
+    with pytest.raises(ValueError):
+        _island(ISLAND, replacement)
+
+
+def test_symbolic_case_keeps_all_arms_but_never_guesses_label_values():
+    source = ("CASE mode OF 1: q := a; Status#Ready, Busy: q := b; "
+              "ELSE q := c; END_CASE; r := q;")
+    nodes = analyze(source)["networks"]
+    assert [n["rhs"] for n in nodes] == ["a", "b", "c", "q"]
+    for n in nodes[:3]:
+        assert n["flow_unknown"] and n["supply_paths"] is None
+        assert all(not f["editable"] for f in n["controls"][0]["fields"])
+    assert not nodes[3]["flow_unknown"]
+    assert change(source, "rhs", 1, value="NOT b") == source.replace("q := b;", "q := NOT b;")
+    with pytest.raises(ValueError):
+        change(source, "control", 0, level=0, field="labels", value="2")
+
+
+def test_invalid_new_if_condition_cannot_hide_in_an_opaque_header():
+    with pytest.raises(ValueError):
+        change(CONTROL, "insert", 0, value="IF missing THEN total := 2; END_IF;")
