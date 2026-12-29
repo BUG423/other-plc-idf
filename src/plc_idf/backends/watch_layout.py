@@ -50,11 +50,13 @@ def _bounds(source):
     return result
 
 
-def layout(header, source, signals, *, trace=False):
+def layout(header, source, signals, *, trace=False, inventory=None):
     """Return watch metadata, private C leaf expressions and block instances.
 
     header and source are corresponding generated POUS.h / normalized ST text.
     signals is a checked scalar contract. Reserve trace space when requested.
+    An optional output dict gets the full bounded leaf inventory for indexed
+    taps, including fields omitted only due to the end-of-scan byte budget.
     Visits are bounded independently of dimensions. A clipped traversal sets
     watch_limited, so watch_omitted is then a lower bound, never a total.
     """
@@ -73,6 +75,8 @@ def layout(header, source, signals, *, trace=False):
 
     def include(fields):
         nonlocal omitted, remaining
+        if inventory is not None:
+            inventory.update({name: (kind, address) for name, kind, address in fields})
         cost = sum(2 * len(name) + 48 for name, _, _ in fields)
         if cost > remaining:
             omitted += len(fields)

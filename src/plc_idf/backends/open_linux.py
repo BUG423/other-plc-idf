@@ -40,6 +40,7 @@ import uuid
 
 from plc_idf.backends.watch import plan_watch, validate_watch
 from plc_idf.backends.watch_layout import layout
+from plc_idf.backends.dynamic_trace import HEADER as INDEXED_HEADER
 from plc_idf.backends.scan_trace import TRACE_HEADER, instrument, render_trace, sites_for, validate_trace
 from plc_idf.open_contract import validate_signals, validate_value, INTEGER_RANGES, structural_st_text
 
@@ -470,9 +471,10 @@ def _emit_fields(fields, *, watch=False, addresses=None):
     return "\n".join(emission)
 
 
-def _observation(header, source, contract, trace):
+def _observation(header, source, contract, trace, *, dynamic=True):
     """Resolve paths strictly from MatIEC metadata for build and verification."""
-    watch, addresses, instances = layout(header, source, contract, trace=trace)
+    inventory = {} if trace and dynamic else None
+    watch, addresses, instances = layout(header, source, contract, trace=trace, inventory=inventory)
     offsets = []
     if trace:
         types = dict(watch["watch_types"])
@@ -480,7 +482,12 @@ def _observation(header, source, contract, trace):
             for name, kind in fields.items():
                 types[name.upper()] = kind
                 addresses[name.upper()] = "RES0__INSTANCE0." + name.upper() + ".value"
-        watch["trace_sites"], offsets = sites_for(source, types, instances)
+        leaves = None
+        if inventory is not None:
+            watch["trace_layout"] = 2
+            leaves = {key: field[0] for key, field in inventory.items()}
+            addresses.update({key: field[1] for key, field in inventory.items()})
+        watch["trace_sites"], offsets = sites_for(source, types, instances, dynamic=dynamic, leaves=leaves)
     return watch, addresses, offsets
 
 
@@ -787,7 +794,7 @@ class OpenLinuxBackend:
         contract = _signals_for(profile, normalized_signals)
         watch, addresses, offsets = _observation(header, text, contract, trace)
         if trace:
-            instrument(text, compiler, self.toolchain_dir / "lib", generated, offsets)
+            instrument(text, compiler, self.toolchain_dir / "lib", generated, offsets, sites=watch["trace_sites"])
         runner_template = _render_runner(profile, normalized_signals, watch["watch_types"],
                                          addresses, watch.get("trace_sites"))
         runner_hash = hashlib.sha256(runner_template.encode()).hexdigest()
@@ -952,14 +959,20 @@ class OpenLinuxBackend:
                 raise OpenLinuxError("typed runtime requires its generated MAIN type metadata")
             header = (path.parent / "generated/POUS.h").read_text()
             watch = _check_fields(header, manifest["profile"], contract)
-            if "watch_layout" in runtime or "trace_sites" in runtime:
+            if "watch_layout" in runtime or "trace_sites" in runtime or "trace_layout" in runtime:
                 if "generated/POUS.c" not in paths:
                     raise OpenLinuxError("runtime requires its generated program body")
                 traced = "trace_sites" in runtime
+                indexed = "trace_layout" in runtime
+                if indexed and (not traced or runtime["trace_layout"] != 2):
+                    raise OpenLinuxError("unsupported trace layout")
                 with (path.parent / "generated/POUS.c").open("rb") as body:
                     if traced != (body.read(len(TRACE_HEADER)) == TRACE_HEADER.encode()):
                         raise OpenLinuxError("trace metadata differs from the generated hooks")
-                watch, _, _ = _observation(header, source_text, _signals_for(manifest["profile"], contract), traced)
+                    if indexed != (body.read(len(INDEXED_HEADER)) == INDEXED_HEADER.encode()):
+                        raise OpenLinuxError("trace layout differs from the generated hooks")
+                watch, _, _ = _observation(header, source_text, _signals_for(manifest["profile"], contract),
+                                           traced, dynamic=indexed)
             # Schema 2 bundles predating watch observations omit both fields.
             if set(watch).intersection(runtime):
                 if _canonical({key: runtime.get(key) for key in watch}) != _canonical(watch):

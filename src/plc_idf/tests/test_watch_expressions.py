@@ -205,4 +205,9 @@ def test_real_equivalent_structured_edits_preserve_scan_values_and_order(real_to
         assert original["values"] == updated["values"]
         assert original["watch"] == updated["watch"]
         assert original["trace"] == updated["trace"]
-        assert [e["target"] for e in updated["trace"]] == ["IDX", "EDGE1", "BADGE", "OUT_VAL"]
+        slot = f"TABLE1[{int(updated['values']['PICK'])}]"
+        assert [e["target"] for e in updated["trace"]] == [
+            "IDX", slot + ".ACTIVE", slot + ".NUM", "EDGE1", "BADGE", slot + ".NUM", "OUT_VAL"]
+        assert [e["kind"] for e in updated["trace"]] == [
+            "assign", "assign", "assign", "call", "assign", "read", "assign"]
+        assert updated["trace"][5]["values"] == {slot + ".NUM": updated["values"]["OUT_VAL"]}
