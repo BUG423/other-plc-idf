@@ -61,7 +61,13 @@ def _tokens(n):
     if kind == "st":
         yield n["st"]
         return
+    if kind == "goto":
+        _check(n["keyword"].upper() in ("JMP","GOTO"))
+        yield n["keyword"]
     yield n["target"]
+    if kind == "label":
+        yield ":"
+        return
     if kind == "block":
         yield "("
         for i, name in enumerate(n["order"]):
@@ -74,7 +80,7 @@ def _tokens(n):
                 yield ":=" if pin else "=>"
             yield n["pins" if pin else "outputs"][key]
         yield ")"
-    elif kind != "jump":
+    elif kind not in ("jump","goto"):
         _check(kind in ("move", "coil", "set", "reset"))
         yield ":="
         yield n["rhs"]
@@ -173,7 +179,10 @@ def _export_graph(source, editor=_Editor):
             _check(len(_Model(row["text"]).words) > 1, "不支持空语句。")
         else:
             node["target"] = model.tokens[bisect_left(starts, start)].group()
-            if kind == "block":
+            if kind == "goto":
+                node["keyword"] = node["target"]
+                node["target"] = model.tokens[bisect_left(starts, start)+1].group()
+            elif kind == "block":
                 _check(all(model.writable(v) and not model._counter(row, v)
                            for v in row["outputs"].values()), "功能块映射目标不可写。")
                 node.update(block=row["block"], order=[], positional=row["positional"],
@@ -182,7 +191,7 @@ def _export_graph(source, editor=_Editor):
                     name = key if row["positional"] else model.tokens[bisect_left(starts, a)-2].group()
                     node["order"].append(name)
                     node["pins" if key in row["pins"] else "outputs"][key] = source[a:b]
-            elif kind != "jump":
+            elif kind not in ("jump","label"):
                 node["rhs"] = row["rhs"]
         pos = start
         for i, token in enumerate(_tokens(node)):

@@ -11,7 +11,7 @@ from __future__ import annotations
 from copy import copy
 
 from .backends.watch import WATCH_TYPES
-from .edit_instructions import INSTRUCTION_OPS, _functions, apply_instruction, project_instructions
+from .edit_instructions import INSTRUCTION_OPS, _Input, _functions, apply_instruction, project_instructions
 from .edit_model import _check, _read, analyze, apply_edit
 from .watch_logic import _IDENT, _SECTIONS, _Unsupported, _require
 
@@ -19,12 +19,39 @@ from .watch_logic import _IDENT, _SECTIONS, _Unsupported, _require
 _POU_MARKERS = {"PROGRAM", "END_PROGRAM", "FUNCTION_BLOCK", "FUNCTION", "END_FUNCTION"}
 
 
+def _bound_functions(model, signatures):
+    """Project mutable function interfaces only for checked caller bindings."""
+    candidates = {key for key, pins in signatures.inouts.items() if pins}
+    bound = set()
+    if not candidates:
+        return bound
+    parser = _Input("")
+    parser.inherit_types(model)
+    parser.source, parser.code, parser.tokens, parser.words = model.source, model.code, model.tokens, model.words
+    parser.functions, parser.function_result, parser.writable = signatures, None, model.writable
+    for i in range(model.first, model.last - 1):
+        name = model.words[i]
+        if name not in candidates or model.words[i + 1] != "(":
+            continue
+        parser.at = i + 1
+        try:
+            parser._call_expression(name, i, 0)
+        except _Unsupported:
+            continue
+        bound.add(name)
+        candidates.discard(name)
+        if not candidates:
+            break
+    return bound
+
+
 def _function_ranges(model):
-    """Find complete scalar function definitions, excluding mutable interfaces."""
+    """Find scalar functions with unambiguous definitions and writable pins."""
     signatures, ranges = _functions(model), {}
     if not signatures:
         return ranges
     parser = copy(model)
+    bound = _bound_functions(model, signatures)
     first = None
     for i in range(model.first):
         word = model.words[i]
@@ -35,6 +62,8 @@ def _function_ranges(model):
             name = model.words[start + 1]
             if name not in signatures or len(name) > 127 or not _IDENT.fullmatch(name):
                 continue
+            if signatures.inouts.get(name) and name not in bound:
+                continue
             # The return variable will be injected into a local parser view.
             # Reject any declaration that could shadow this or bind external
             # storage. There is no persistent runtime instance for a function.
@@ -42,8 +71,8 @@ def _function_ranges(model):
             declared = {name}
             try:
                 while parser.peek() in _SECTIONS:
-                    _require(parser.peek() in ("VAR", "VAR_INPUT", "VAR_TEMP"))
-                    _require(parser.words[parser.at+1:parser.at+2] != ["RETAIN"])
+                    _require(parser.peek() in ("VAR", "VAR_INPUT", "VAR_TEMP", "VAR_IN_OUT"))
+                    _require(parser.words[parser.at+1:parser.at+2] not in (["RETAIN"], ["NON_RETAIN"]))
                     fields = parser._section()
                     _require(declared.isdisjoint(fields))
                     declared.update(fields)
@@ -83,6 +112,9 @@ def _units(model, functions):
         line = model.line(model.position(start - 2))
         end_line = model.line(model.position(end))
         for path in instances:
+            if model.block_inouts.get(block) and not any(
+                    row.get("inouts") and row.get("target") == path for row in model.networks):
+                continue
             units.append({"id": path, "name": block, "prefix": path + ".", "line": line,
                           "end_line": end_line})
     return units
@@ -127,6 +159,11 @@ def _view(model, units, functions, unit):
         shift = len(declaration)
     view = "".join(chars)
     projected, graph = _read(view)
+    # Keep self and mutually recursive call signatures available without
+    # duplicating a FUNCTION declaration or shifting source offsets.
+    projected.unit_functions = _functions(model)
+    projected.function_result = selected["name"] if function else None
+    projected.user_functions.update(projected.unit_functions)
     _check(projected.position(projected.last) == model.position(end) + shift
            and projected.position(projected.first - 2) == model.position(opening),
            "无法确认程序单元声明边界。")
@@ -183,8 +220,9 @@ def analyze_unit(source: str, unit: str = "") -> dict:
     # A projection can include a nested FB definition used in this POU.
     # Qualify these rows too, without exposing siblings or MAIN names.
     prefix = selected["prefix"]
+    refs = model.block_inouts.get(selected["name"], set())
     graph["references"] = [
-        [prefix + name for name in row if model._type(prefix + name, model.private) is not None]
+        [prefix + name for name in row if name not in refs and model._type(prefix + name, model.private) is not None]
         for row in graph["references"]
     ]
     return {**graph, "source_sha256": main["source_sha256"],

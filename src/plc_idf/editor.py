@@ -9,6 +9,7 @@ options, device operation or deployment destination.
 from __future__ import annotations
 
 import codecs
+from functools import wraps
 import json
 import os
 from pathlib import Path
@@ -79,13 +80,19 @@ def import_file(args):
     """Import LD XML to ST or a memory project, or structured JSON to ST.
 
     The CLI supplies source, output/new_project, program_name and cycle_ms.
+    For XML, portable optionally lowers jumps to same-scan ST. vendor is
+    an explicit prototype catalog for offline exchange, without library code.
     No existing paths are overwritten. Errors raise ValueError/OSError.
     An inferred task is reported, not treated as a physical device mapping.
     """
+    from .plcopen_jumps import has_jumps, portable_program
+    from .plcopen_vendor import catalog_hash, load_vendor, vendor_scope
     from .targets import get_profile
     project = args.new_project
+    portable = getattr(args, "portable", False)
+    vendor = getattr(args, "vendor", None)
     if args.source.suffix.lower() == ".json":
-        if (project or args.program_name or args.cycle_ms is not None or args.map_io or
+        if (project or portable or vendor or args.program_name or args.cycle_ms is not None or args.map_io or
                 not args.output or args.output.suffix.lower() != ".st"):
             raise ValueError("structured LD preserves the original program, use --output NEW.st only")
         source = _structured_source(vr._read(args.source, MAX_XML).decode("utf-8-sig"))
@@ -95,10 +102,24 @@ def import_file(args):
                 "source_sha256":vr._sha(source.encode()), "compiled":False, "device_access":False}
     if project and args.program_name and args.program_name.upper() != "MAIN":
         raise ValueError("--new-project requires MAIN")
-    parsed = _convert(vr._read(args.source, MAX_XML).decode("utf-8-sig"),
-                      program_name="MAIN" if project else args.program_name, cycle_ms=args.cycle_ms,
-                      map_io=args.map_io)
-    source = parsed.pop("source")
+    if project and vendor:
+        raise ValueError("--vendor provides declarations only. Use --output instead of --new-project")
+    catalog = load_vendor(vendor) if vendor else None
+    with vendor_scope(catalog):
+        parsed = _convert(vr._read(args.source, MAX_XML).decode("utf-8-sig"),
+                          program_name="MAIN" if project else args.program_name, cycle_ms=args.cycle_ms,
+                          map_io=args.map_io)
+        source = parsed.pop("source")
+        if portable:
+            source, counter = portable_program(source)
+            parsed.update(portable=True, jumps_translated=counter is not None)
+            if counter is not None:
+                parsed["locals"][counter] = "INT"
+                parsed.update(dispatch_variable=counter, explicit_jumps=False)
+        elif project and has_jumps(source):
+            raise ValueError("explicit jumps require --portable with --new-project")
+    if catalog:
+        parsed.update(vendor_catalog_sha256=catalog_hash(catalog), vendor_execution_verified=False)
     if project:
         if project.is_symlink() or project.exists():
             raise FileExistsError("choose a new project directory")
@@ -133,11 +154,25 @@ class Conflict(ValueError):
     """Another writer changed this project after the editor opened it."""
 
 
+def _with_catalog(method):
+    """Rebind declarations on every request thread, including direct API use."""
+    @wraps(method)
+    def scoped(self, *args, **kwargs):
+        from .plcopen_vendor import vendor_scope
+        self._check_catalog()
+        with vendor_scope(self.catalog):
+            return method(self, *args, **kwargs)
+    return scoped
+
+
 class Document:
     """Bind a checked manifest's existing ST file, with no path overrides."""
 
     def __init__(self, root, manifest, backend=None, *, trace=False, timeout=5):
+        from .plcopen_vendor import project_catalog, catalog_hash
         self.root, self.manifest = root.resolve(), manifest
+        self.catalog = project_catalog(self.root)
+        self.catalog_id = catalog_hash(self.catalog) if self.catalog else None
         self.path = self.root / manifest["source"]
         self.config = self.root / "plcidf.json"
         self.backend, self.trace, self.timeout = backend, trace, timeout
@@ -152,8 +187,15 @@ class Document:
         self.initial = self.read()
         self.restart = None
 
+    def _check_catalog(self):
+        from .plcopen_vendor import project_catalog, catalog_hash
+        current = project_catalog(self.root)
+        if (catalog_hash(current) if current else None) != self.catalog_id:
+            raise Conflict("工程指令声明已改变，请重新打开编辑器")
+
     def read(self):
         """Read this document with a digest of exact bytes, including BOM."""
+        self._check_catalog()
         if (self.path.resolve() != self.path or self.config.is_symlink()
                 or vr._read(self.config, MAX_SOURCE_BYTES) != self.manifest_bytes):
             raise Conflict("工程清单或路径已变化，请重启编辑器")
@@ -225,6 +267,7 @@ class Document:
         finally:
             self.running.release()
 
+    @_with_catalog
     def compare(self, text, revision, *, roundtrip=False, structured=False):
         """Compare every declared I/O on two fresh, isolated scenario runs.
 
@@ -243,26 +286,41 @@ class Document:
             from .ladder_import import import_ld
             text = import_ld(self.export_xml(text), program_name="MAIN",
                              cycle_ms=self.manifest["task"]["cycle_ms"])
-        first = self.verify(baseline)
-        second = self.verify(text)
+        from .plcopen_jumps import portable_source
+        # For explicit JMP the local compiler consumes IEC dispatch loops.
+        # Keep their build identities in the report and out of the live view.
+        portable = [portable_source(s) if len(s.encode()) <= 128 * 1024 else s
+                    for s in (baseline, text)]
+        first = self.verify(portable[0])
+        second = self.verify(portable[1])
         if self.read() != original:
             raise Conflict("对比期间 ST 文件发生变化，请重新载入。")
         result = _compare_views(first, second, roundtrip)
+        if portable != [baseline, text]:
+            result["jumps_translated"] = True
         result["format"] = ("structured" if structured else "plcopen") if roundtrip else "draft"
         return result
 
+    @_with_catalog
     def export_xml(self, text):
         """Return a standalone LD document for a supported in-memory draft.
 
         Local projects can declare inputs and outputs outside ST in the SDK
         manifest. Preserve these explicit directions on exchange.
         """
+        return self._exchange(text)["xml"]
+
+    def _exchange(self, text):
         from .plcopen_ld import export_plcopen
         signals = None
         if self.manifest["schema_version"] == 2:
             signals = self.manifest.get("signals", vr.LEGACY_SIGNALS)
-        return export_plcopen(text, signals=signals)["xml"]
+        result = export_plcopen(text, signals=signals)
+        return {"xml": result["xml"], **{key: result["model"][key]
+                for key in ("recursive_functions", "explicit_jumps", "vendor_catalog_sha256",
+                            "vendor_execution_verified") if result["model"].get(key) is not None}}
 
+    @_with_catalog
     def dispatch(self, body):
         """Run one allowlisted editor action on a supplied draft, returning JSON data."""
         from .edit_units import analyze_unit, apply_unit_edit
@@ -294,7 +352,7 @@ class Document:
         if action == "export_ld":
             if body.get("format") == "structured":
                 return {"graph": _structured_text(source)}
-            return {"xml": self.export_xml(source)}
+            return self._exchange(source)
         if action == "compare":
             if self.backend is None or self.manifest["schema_version"] != 2:
                 raise ValueError("仅 edit --verify 可对比本地场景")
@@ -303,7 +361,11 @@ class Document:
         unit = body.get("unit", "")
         if not isinstance(unit, str):
             raise ValueError("无效的程序单元")
-        if action == "change":
+        if action == "portable":
+            from .plcopen_jumps import portable_source
+            source = _source(portable_source(source))
+            unit = ""
+        elif action == "change":
             if not isinstance(body.get("edit"), dict):
                 raise ValueError("缺少梯形图操作")
             source = _source(apply_unit_edit(source, body["edit"], unit))
@@ -428,6 +490,11 @@ def serve_editor(root, manifest, backend, data, reader, args):
         raise Conflict("源文件在启动期间变化，请重新打开")
     local = args.live and backend is not None and manifest["schema_version"] == 2
     config = {"name": document.path.name, "verify": args.verify, "trace": args.trace, "live": local}
+    if data.get("vendor_catalog_sha256") != document.catalog_id:
+        raise Conflict("指令声明在启动期间变化，请重新打开")
+    if document.catalog:
+        config.update(vendor_catalog_sha256=document.catalog_id, vendor_execution_verified=False,
+                      vendor_count=len(document.catalog))
     server, url = _server(args.port, editor=lambda request, route: _post(request, route, document))
     worker = None
     owned = set()

@@ -14,7 +14,19 @@ python tools/check_plcopen_xsd.py --schema /path/to/tc6_xml_v201.xsd
 python tools/check_plcopen_xsd.py --schema /path/to/tc6_xml_v201.xsd program.ld.xml
 ```
 
-省略 `--schema` 时读取本地 `.plcidf/TC6_XML_V201.xsd`。未指定 XML 文件时，自动在内存中导出并检查布尔网络、扩展置位和复位、带定时器的电机程序、数值计算网络、带数组与跳转的 `structured` 示例和包含自定义函数与功能块的多程序单元示例。指定 XML 时只检查给出的文件。检查不编译程序，不访问设备。可用 `python -m pytest src/plc_idf/tests/test_plcopen_xsd.py` 做回归测试。若本地缺少模式文件或工具，独立模式测试跳过，母线结构测试仍执行。
+省略 `--schema` 时读取本地 `.plcidf/TC6_XML_V201.xsd`。指定 XML 时只检查给出的文件。省略 XML 时，工具在内存中生成并检查下列样例。检查不编译程序，不访问设备。
+
+| 报告中的 `checked` 项 | 覆盖内容 |
+| --- | --- |
+| `boolean`、`extended` | 布尔网络、扩展置位和复位 |
+| `typed-blocks`、`typed-numbers` | 电机定时器、数值计算 |
+| `structured-flow`、`multi-pou` | 带数组与跳转的 `structured` 示例、自定义函数与功能块 |
+| `recursive-functions` | 两个函数互相调用，均有单独的返回分支 |
+| `var-in-out` | `VAR_IN_OUT` 接口、功能块双向引脚和实参连接 |
+| `cross-jumps` | 前向跳过、多个入口与向后跳转 |
+| `vendor-prototypes` | 带命名空间的[虚构外部函数、功能块与过程](VENDOR.md)，含读写引脚 |
+
+可用 `python -m pytest src/plc_idf/tests/test_plcopen_xsd.py` 检查样例和故意移除母线引脚属性的反例。若本地缺少模式文件或工具，独立模式测试跳过，母线结构测试仍执行。
 
 [PLCopen 模式说明](https://www.plcopen.org/download_file/force/5087ac70-cfa8-4ff6-ae33-ae67a71fd0b2/342/) 中的 `ldObjects` 规定左母线输出点必须有 `formalParameter` 字符串。SDK 各模式均为单个未命名的母线输出显式写入空字符串。普通触点和线圈的输出点没有该属性。
 
@@ -28,9 +40,11 @@ python tools/check_plcopen_xsd.py --schema /path/to/tc6_xml_v201.xsd program.ld.
 
 ## 多程序单元往返检查
 
-可在类型声明与单个周期 `PROGRAM` 之间定义最多 63 个 `FUNCTION` 和 `FUNCTION_BLOCK`。按声明顺序解析调用，每个单元独立写入 `types/pous/pou`，分别带有接口和自己的 `body/LD`。函数通过 `interface/returnType` 声明单个标量结果，功能块实例通过 `type/derived` 引用。函数和功能块都需要 1 到 64 个标量输入，功能块允许最多 64 个标量输出。SVG 按单元排列，模型中各网络的 `pou` 字段区分所属单元。
+可在类型声明与单个周期 `PROGRAM` 之间定义最多 63 个 `FUNCTION` 和 `FUNCTION_BLOCK`。每个单元独立写入 `types/pous/pou`，分别带有接口和自己的 `body/LD`。函数通过 `interface/returnType` 声明单个标量结果，功能块实例通过 `type/derived` 引用。函数和功能块都需要 1 到 64 个标量输入，包含 `VAR_IN_OUT`。功能块允许最多 64 个额外标量输出。SVG 按单元排列，模型中各网络的 `pou` 字段区分所属单元。
 
-拒绝前向调用、递归、单元重名、`VAR_IN_OUT`、函数内部的功能块实例与保持限定符。仅最终程序支持显式内存接口方向或地址映射。导入要求每个程序单元都符合受支持的有序 LD 连接及控制流规则。
+转换器先读取函数签名，可表示自递归及互递归。递归组内每个函数须有绕过组内调用的结果路径。静态检查无法证明终止、栈空间或扫描耗时。功能块实例仍按声明顺序解析。拒绝递归组外的函数前向调用、单元重名、函数内部的功能块实例与保持限定符。仅最终程序支持显式内存接口方向或地址映射。
+
+`interface/inOutVars` 声明读写参数，`block/inOutVariables` 连接双向引脚。每个实参必须绑定同类型、可写且位置明确的变量。导入时，转换器还会检查有序 LD 连接、实参冲突和跳转目标。这些约束独立于 XSD。可用 `python -m pytest src/plc_idf/tests/test_plcopen_inout.py src/plc_idf/tests/test_plcopen_jumps.py src/plc_idf/tests/test_plcopen_vendor.py` 测试图端编辑、错误输入和往返。
 
 运行 `python -m pytest src/plc_idf/tests/test_plcopen_pous.py` 可检查声明和调用关系。安装本地 MatIEC 后，还会分别编译原始 ST 和导回 ST，针对自定义函数与功能块、嵌套功能块两组程序各比较连续六次扫描的接口值。
 

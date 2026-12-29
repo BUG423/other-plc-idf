@@ -738,7 +738,10 @@ def parse_ld(xml: str, *, program_name: str | None = None, cycle_ms: int | None 
     config, resource, task, instance, priority = _LOCAL_TASK if local else settings
     interface = _one(pou, "interface")
     multiple = len(root.findall("types/pous/pou")) > 1
-    flow = (multiple or any(node.tag in {"label", "jump", "return"} for node in ld)
+    from .plcopen_vendor import vendor_signature
+    flow = (multiple or any(node.tag in {"label", "jump", "return", "inOutVariable"} for node in ld)
+            or interface.find("inOutVars") is not None
+            or any(vendor_signature(node.get("typeName", "")) for node in ld.findall("block"))
             or bool(root.findall("types/dataTypes/dataType"))
             or interface.find(".//array") is not None)
     if multiple:
@@ -780,6 +783,13 @@ def parse_ld(xml: str, *, program_name: str | None = None, cycle_ms: int | None 
                   f"    PROGRAM {instance} WITH {task} : {name};",
                   "END_RESOURCE", "END_CONFIGURATION", ""])
     result["source"] = "\n".join(lines)
+    if multiple:
+        from .plcopen_pous import recursive_functions
+        recursive = recursive_functions(root)
+        if recursive:
+            result["recursive_functions"] = recursive
+    if flow and re.search(r"^\s*(?:IF .* THEN )?JMP\s+\w+;", result["source"], re.MULTILINE):
+        result["explicit_jumps"] = True
     _require(len(result["source"]) <= _MAX_SOURCE, "generated ST exceeds 512 KiB")
     return result
 

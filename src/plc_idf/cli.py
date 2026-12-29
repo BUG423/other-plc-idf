@@ -133,12 +133,18 @@ def build_parser() -> argparse.ArgumentParser:
     action.add_argument("--program-name")
     action.add_argument("--cycle-ms", type=int)
     action.add_argument("--map-io", action="store_true", help="Explicitly map supported Boolean I/O addresses to local memory")
+    action.add_argument("--portable", action="store_true",
+                        help="Translate explicit XML jumps to same-scan WHILE/CASE ST for MatIEC")
+    action.add_argument("--vendor", type=Path, metavar="CATALOG",
+                        help="Resolve external XML blocks with a local JSON signature catalog")
     common(action)
     action.set_defaults(handler=_cmd_import)
     action = actions.add_parser("export")
     action.add_argument("source", type=Path)
     action.add_argument("--output-dir", required=True, type=Path)
     action.add_argument("--program-name")
+    action.add_argument("--vendor", type=Path, metavar="CATALOG",
+                        help="Use a local JSON signature catalog with --plcopen")
     formats = action.add_mutually_exclusive_group()
     formats.add_argument("--extended", action="store_true",
                          help="Ordered Boolean networks, XOR, self-hold and conditional set/reset")
@@ -369,13 +375,20 @@ def _cmd_import(args, cfg=None):
 
 def _cmd_ladder(args, cfg=None):
     from .ladder import export_files
+    from .plcopen_vendor import catalog_hash, load_vendor, vendor_scope
+    if args.vendor and not args.plcopen:
+        raise ValueError("--vendor requires ladder export --plcopen")
     if args.structured:
         from .editor import export_graph_file
         if args.program_name is not None:
             raise ValueError("structured graphs retain the original program name")
         return _emit(args, export_graph_file(args.source, args.output_dir))
-    result = export_files(args.source, args.output_dir, program_name=args.program_name,
-                          extended=args.extended, typed=args.typed, plcopen=args.plcopen)
+    catalog = load_vendor(args.vendor) if args.vendor else None
+    with vendor_scope(catalog):
+        result = export_files(args.source, args.output_dir, program_name=args.program_name,
+                              extended=args.extended, typed=args.typed, plcopen=args.plcopen)
+    if catalog:
+        result.update(vendor_catalog_sha256=catalog_hash(catalog), vendor_execution_verified=False)
     result.setdefault("ok", True)
     return _emit(args, result)
 

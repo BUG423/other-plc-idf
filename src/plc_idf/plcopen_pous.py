@@ -1,39 +1,41 @@
 """Single-project TC6 exchange for source-defined functions and function blocks.
 
-Only ordered, scalar signatures are accepted. Each body is processed through
+Only scalar signatures are accepted. Each body is processed through
 the regular LD control-flow converter under a transaction-local signature
 table. No monkey-patching of standard pins, ST payloads, compiler or device
-access. Unknown dependencies, recursion and implicit state are rejected.
+access. Recursion is represented statically, never evaluated or unrolled.
 """
 from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import xml.etree.ElementTree as ET
 
 from .backends.watch import BLOCK_PINS, WATCH_TYPES
 from .ladder import NS, SVG
-from .ladder_import import _bool, _name, _one, _only, _require
+from .ladder_import import _bool, _id, _name, _one, _only, _require
 from .ld_functions import FUNCTION_NAMES
 from .open_contract import structural_st_text
-from .plcopen_types import _attrs
+from .plcopen_types import _Declarations, _attrs
 from .watch_logic import _Model
 
 
 @dataclass(frozen=True)
 class Signature:
-    """One checked uppercase signature, with ordered input/output pin types."""
+    """Typed := pins in order, => pins, scalar return and writable := subset."""
     name: str
     kind: str
     inputs: dict[str, str]
     outputs: dict[str, str]
     result: str | None = None
+    inouts: dict[str, str] = field(default_factory=dict)
 
 
 _UNITS: ContextVar[dict[str, Signature] | None] = ContextVar("plcopen_pous", default=None)
+_OWNER: ContextVar[Signature | None] = ContextVar("plcopen_owner", default=None)
 
 
 def active() -> bool:
@@ -42,19 +44,39 @@ def active() -> bool:
 
 
 def signatures() -> dict[str, Signature]:
-    """Return a snapshot of earlier declarations in the current transaction."""
-    return dict(_UNITS.get() or {})
+    """Return all visible project declarations and external prototypes."""
+    from .plcopen_vendor import vendor_signatures
+
+    return dict(_UNITS.get()) if active() else vendor_signatures()
 
 
 def signature(name: str) -> Signature | None:
-    """Look up a previous IEC declaration by name, ignoring identifier case."""
-    return (_UNITS.get() or {}).get(name.upper())
+    """Look up a visible IEC declaration by name, ignoring identifier case."""
+    from .plcopen_vendor import vendor_signature
+
+    return _UNITS.get().get(name.upper()) if active() else vendor_signature(name)
+
+
+def owner() -> Signature | None:
+    """Return the helper whose body is being exchanged, or None for PROGRAM."""
+    return _OWNER.get()
+
+
+@contextmanager
+def _scope(info):
+    token = _OWNER.set(info)
+    try:
+        yield
+    finally:
+        _OWNER.reset(token)
 
 
 @contextmanager
 def _transaction():
+    from .plcopen_vendor import vendor_signatures
+
     _require(not active(), "nested multi-POU conversion")
-    registry = {}
+    registry = vendor_signatures()
     token = _UNITS.set(registry)
     try:
         yield registry
@@ -66,8 +88,11 @@ def _identity(value):
     name = _name(value)
     extra = {"TYPE", "END_TYPE", "SHL", "SHR", "ROL", "ROR", "TRUNC", "MULTIME", "DIVTIME"}
     src, _, dst = name.upper().partition("_TO_")
+    operation, _, operand = name.upper().partition("_")
+    typed = {"ADD", "SUB", "MUL", "DIV", "MOD", "EXPT", "LT", "GT", "LE", "GE", "EQ", "NE"}
     _require(name.upper() not in WATCH_TYPES | BLOCK_PINS.keys() | FUNCTION_NAMES | extra
-             and not (src in WATCH_TYPES and dst in WATCH_TYPES),
+             and not (src in WATCH_TYPES and dst in WATCH_TYPES)
+             and not (operation in typed and operand in WATCH_TYPES),
              f"unsupported POU name or shadowed library function {name}")
     return name
 
@@ -120,12 +145,12 @@ def _virtual(names):
     # The temporary PROGRAM name is internal. A function result is a writable
     # variable with the function's actual name, not the PROGRAM identifier.
     i = 1
-    while f"LDPOU{i}" in names:
+    while f"LDPOU{i}" in names or signature(f"LDPOU{i}"):
         i += 1
     return f"LDPOU{i}"
 
 
-def _signature(pou, registered):
+def _signature(pou, registered, *, declaration=False):
     """Read scalar signatures from a namespace-stripped, checked TC6 POU."""
     name = _identity(pou.get("name")).upper()
     kind = pou.get("pouType")
@@ -133,13 +158,13 @@ def _signature(pou, registered):
              "duplicate or unsupported auxiliary POU")
     _only(pou, "interface", "body")
     interface = _one(pou, "interface")
-    _only(interface, "returnType", "inputVars", "outputVars", "localVars")
+    _only(interface, "returnType", "inputVars", "inOutVars", "outputVars", "localVars")
     _require(not interface.findall(".//variable[@address]"), "no physical I/O in auxiliary POUs")
-    fields, outputs = {}, {}
+    fields, outputs, inouts = {}, {}, {}
     for group in interface:
-        if group.tag not in ("inputVars", "outputVars"):
+        if group.tag not in ("inputVars", "inOutVars", "outputVars"):
             continue
-        dest = fields if group.tag == "inputVars" else outputs
+        dest = outputs if group.tag == "outputVars" else fields
         for variable in group:
             formal = _name(variable.get("name")).upper()
             _require(formal not in fields and formal not in outputs and formal != name,
@@ -147,6 +172,8 @@ def _signature(pou, registered):
             typ = _one(variable, "type")
             _require(len(typ) == 1 and typ[0].tag in WATCH_TYPES, "custom POU pins must be elementary")
             dest[formal] = typ[0].tag
+            if group.tag == "inOutVars":
+                inouts[formal] = typ[0].tag
     _require(1 <= len(fields) <= 64 and len(outputs) <= 64, "expected 1..64 scalar POU inputs")
     returned = _one(interface, "returnType", optional=True)
     result = None
@@ -164,6 +191,9 @@ def _signature(pou, registered):
             _require(ref not in BLOCK_PINS and ref not in registered, "stateful FB inside FUNCTION")
     else:
         _require(returned is None, "FUNCTION_BLOCK cannot have a returnType")
+    info = Signature(name, kind, fields, outputs, result, inouts)
+    if declaration:
+        return info
     body = _one(pou, "body")
     _only(body, "LD")
     ld = _one(body, "LD")
@@ -171,11 +201,114 @@ def _signature(pou, registered):
         _require(any((target.text or "").strip().upper() == name
                      for path in ("outVariable/expression", "coil/variable")
                      for target in ld.findall(path)), "missing assignment to function result")
-    return Signature(name, kind, fields, outputs, result)
+    return info
 
 
 def _return_field(name, result):
     return f"VAR_OUTPUT\n    {name} : {result};\nEND_VAR\n"
+
+
+def _prototype(name, result, body, virtual):
+    """Read the original header once before resolving recursive calls."""
+    source = f"PROGRAM {virtual}\n" + body + "\nEND_PROGRAM"
+    _, _, pou = _Declarations(source).parse_header(None)
+    pou.set("name", name)
+    pou.set("pouType", "function" if result else "functionBlock")
+    if result:
+        ret = ET.Element("returnType")
+        ET.SubElement(ret, result)
+        _one(pou, "interface").insert(0, ret)
+    return pou
+
+
+def _predeclare(helpers, registry, *, declaration=False):
+    """Functions are visible to one another. FB instances remain ordered."""
+    found = dict(registry)
+    infos = []
+    for child in helpers:
+        info = _signature(child, found, declaration=declaration)
+        infos.append(info)
+        found[info.name] = info
+        if info.result:
+            registry[info.name] = info
+    return infos
+
+
+def _calls(node):
+    if node.tag == "block":
+        return {node.get("typeName", "").upper()}
+    if node.tag == "inVariable":
+        words = _Model(node.findtext("expression") or "").words
+        return {a for a, b in zip(words, words[1:]) if b == "("}
+    return set()
+
+
+def _base_path(name, steps, cycle):
+    """A syntactic path must reach a result and exit without calling the cycle.
+
+    This graph check does not evaluate conditions or prove termination.
+    """
+    labels = {node.get("label", "").upper(): i for i, node in enumerate(steps) if node.tag == "label"}
+    pending, seen = [(0, False)], set()
+    while pending:
+        i, wrote = pending.pop()
+        if i == len(steps):
+            if wrote:
+                return True
+            continue
+        if (i, wrote) in seen:
+            continue
+        seen.add((i, wrote))
+        node = steps[i]
+        if _calls(node) & cycle:
+            continue
+        if node.tag in ("outVariable", "coil"):
+            target = node.findtext("expression" if node.tag == "outVariable" else "variable")
+            wrote |= (target or "").strip().upper() == name
+        if node.tag in ("jump", "return"):
+            target = len(steps) if node.tag == "return" else labels.get(node.get("label", "").upper())
+            _require(target is not None, "missing recursive LD transfer target")
+            pending.append((target, wrote))
+            if node.find("connectionPointIn") is None:
+                continue
+        pending.append((i + 1, wrote))
+    return False
+
+
+def _cycles(helpers):
+    """Check recursion on the actual XML connections, including expression leaves."""
+    ordered = {p.get("name").upper(): p for p in helpers}
+    functions = {k for k, v in ordered.items() if v.get("pouType") == "function"}
+    dependencies, bodies = {}, {}
+    for name, unit in ordered.items():
+        steps = sorted(unit.find("body/LD"), key=lambda n: _id(n.get("executionOrderId", "0")))
+        bodies[name] = steps
+        dependencies[name] = set().union(*map(_calls, steps)) & functions
+    reachable = {k: set(v) for k, v in dependencies.items()}
+    for middle in functions:
+        for descendants in reachable.values():
+            if middle in descendants:
+                descendants.update(reachable[middle])
+    seen, recursive = set(), []
+    for name in ordered:
+        for forward in dependencies[name] - seen:
+            _require(name in reachable[forward], "forward call outside a recursive function group")
+        if name in reachable[name]:
+            cycle = {k for k in reachable[name] if name in reachable[k]}
+            _require(_base_path(name, bodies[name], cycle),
+                     "recursive function needs a separate non-recursive result path")
+            recursive.append(name)
+        seen.add(name)
+    return recursive
+
+
+def recursive_functions(root) -> list[str]:
+    """List statically recursive functions in a validated, stripped project.
+
+    Call after read_pous. Reject unsupported cycles with ValueError. This
+    check never evaluates recursion or estimates scan time or stack depth.
+    """
+    return _cycles([p for p in root.findall("types/pous/pou") if p.get("pouType") != "program"])
 
 
 def _restore_helper(pou, name, result):
@@ -230,22 +363,28 @@ def export_pous(source: str, program_name=None, *, signals=None):
 
     prefix, units, main, occupied = _parts(source)
     virtual = _virtual(occupied)
-    children, pages, networks = [], [], []
+    children, pages, networks, checked = [], [], [], []
     total = 0
     with _transaction() as registry:
-        for name, result, body in units:
+        prototypes = [_prototype(name, result, body, virtual) for name, result, body in units]
+        infos = _predeclare(prototypes, registry, declaration=True)
+        for (name, result, body), info in zip(units, infos, strict=True):
             stub = _return_field(name, result) if result else ""
             wrapped = prefix + f"PROGRAM {virtual}\n" + stub + body + "\nEND_PROGRAM"
-            exported = export_flow(wrapped)
+            with _scope(info):
+                exported = export_flow(wrapped)
             total += len(exported["xml"].encode())
             _require(total <= 4*1024*1024, "auxiliary LD XML exceeds 4 MiB")
             project = ET.fromstring(exported["xml"])
             child = project.find(f".//{{{NS}}}pou")
-            info = _signature(_restore_helper(child, name, result), registry)
+            bare = _restore_helper(child, name, result)
+            _require(_signature(bare, registry.keys() - {info.name}) == info, "modified POU signature")
+            checked.append(bare)
             registry[info.name] = info
             children.append(child)
             pages.append((name, exported["svg"]))
             networks.extend(dict(row, pou=name) for row in exported["model"]["networks"])
+        recursive = _cycles(checked)
         exported = export_flow(prefix + main, program_name, signals=signals)
         model = exported["model"]
         _require(model["program"].upper() not in registry, "program name conflicts with an auxiliary POU")
@@ -261,7 +400,10 @@ def export_pous(source: str, program_name=None, *, signals=None):
     parsed = parse_ld(xml)
     model.update(source_sha256=hashlib.sha256(source.encode()).hexdigest(), networks=networks,
                  reimport_sha256=hashlib.sha256(parsed["source"].encode()).hexdigest(),
+                 recursive_functions=recursive,
                  pous=[{"name": p.get("name"), "kind": p.get("pouType")} for p in pous])
+    if parsed.get("explicit_jumps"):
+        model["explicit_jumps"] = True
     return {"xml": xml, "svg": _picture(pages), "model": model}
 
 
@@ -282,8 +424,9 @@ def read_pous(root, pou, ld, name, map_io=False):
     virtual = _virtual(names)
     units, count = [], 0
     with _transaction() as registry:
-        for child in helpers:
-            info = _signature(child, registry)
+        infos = _predeclare(helpers, registry)
+        _cycles(helpers)
+        for child, info in zip(helpers, infos, strict=True):
             _require(info.name not in type_names | {name.upper(), pou.get("name", "").upper()},
                      "POU name conflicts with type or program")
             original = child.get("name")
@@ -298,7 +441,8 @@ def read_pous(root, pou, ld, name, map_io=False):
                 ET.SubElement(ET.SubElement(out, "type"), info.result)
                 interface.insert(0, group)
             helper_ld = _one(_one(copy, "body"), "LD")
-            header, _, _, body, size = read_flow(root, copy, helper_ld, virtual)
+            with _scope(info):
+                header, _, _, body, size = read_flow(root, copy, helper_ld, virtual)
             _, sep, declarations = header.partition("PROGRAM " + virtual + "\n")
             _require(sep, "missing internal program declaration")
             result = ""

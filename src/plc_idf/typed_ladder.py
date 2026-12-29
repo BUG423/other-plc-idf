@@ -111,7 +111,7 @@ class _Drawing:
         ET.SubElement(self.svg, "path", d=f"M{ref.x} {ref.y}H{bend}V{y+dy}H{x}",
                       fill="none", stroke="#55869a", **{"stroke-width":"1.6"})
 
-    def leaf(self, text, kind, *, bit=False, inverse=False):
+    def leaf(self, text, kind, *, bit=False, inverse=False, reference=False):
         y, width = self.y, max(150, 8*len(text)+72)
         self.y += 58
         x = 62
@@ -122,31 +122,44 @@ class _Drawing:
             node, key = self.node("contact", x, y, width, 34, negated=str(inverse).lower())
             self.link(node, x, y, _Wire(rail_id, "", kind, 28, y+17), 17)
         else:
-            node, key = self.node("inVariable", x, y, width, 34)
+            node, key = self.node("inOutVariable" if reference else "inVariable", x, y, width, 34)
         _position(_node(node, "connectionPointOut"), width, 17, relative=True)
         _node(node, "variable" if bit else "expression").text = text
         self.label(x+12, y+22, ("|/|  " if inverse else "| |  " if bit else "") + text)
         return _Wire(key, "", kind, x+width, y+17)
 
-    def block(self, kind, inputs, outputs, instance=None):
+    def block(self, kind, inputs, outputs, instance=None, *, inouts=()):
+        """Draw a TC6 block with separately typed read/write references.
+
+        inouts names the input wires carrying writable variable identity.
+        Their output points refer to the same storage after the call. They
+        do not generate another assignment or an implicit copy in ST.
+        """
         x = max(w.x for w in inputs.values()) + 52
         title = kind + ("  " + instance if instance else "")
-        width = max(165, 8*len(title)+28)
-        height = 36+24*max(len(inputs), len(outputs))
+        width = max(165, 8*len(title)+28, 8*(max(map(len, inputs))+max(map(len, outputs),default=0))+72)
+        height = 36+24*max(len(inputs), len(outputs)+len(inouts))
         y = max(42, self.y-62)
         self.y = y+height+22
         attrs = {"instanceName": instance} if instance else {}
         node, key = self.node("block", x, y, width, height, typeName=kind, **attrs)
         self.label(x+12, y+19, title, color="#005a9e")
         group = _node(node, "inputVariables")
+        mutable = _node(node, "inOutVariables")
         for i, (name, source) in enumerate(inputs.items()):
-            pin = _node(group, "variable", formalParameter=name)
+            pin = _node(mutable if name in inouts else group, "variable", formalParameter=name)
             self.link(pin, x, y, source, 41+i*24)
-            self.label(x+10, y+46+i*24, name)
-        _node(node, "inOutVariables")
+            if name in inouts:
+                _position(_node(pin, "connectionPointOut"), width, 41+i*24, relative=True)
+            self.label(x+10, y+46+i*24, ("↔ " if name in inouts else "")+name)
         group = _node(node, "outputVariables")
         wires = {}
-        for i, (name, typ) in enumerate(outputs.items()):
+        # The right-hand endpoint of a reference occupies its input row.
+        # Reserve it even when the corresponding wire is left unconnected.
+        reserved = {i for i, name in enumerate(inputs) if name in inouts}
+        rows = (i for i in range(len(outputs)+len(inouts)) if i not in reserved)
+        for name, typ in outputs.items():
+            i = next(rows)
             pin = _node(group, "variable", formalParameter=name)
             _position(_node(pin, "connectionPointOut"), width, 41+i*24, relative=True)
             self.label(x+width-10-8*len(name), y+46+i*24, name)

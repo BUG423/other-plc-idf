@@ -719,6 +719,9 @@ def export_files(source_path: str | Path, output_dir: str | Path, *,
                       source_cycle_ms=result["model"]["source_cycle_ms"], reimport_checked=True)
     if plcopen:
         report.update(status="exported-offline-plcopen-ld", profile=result["model"]["schema"])
+        for key in ("recursive_functions", "explicit_jumps"):
+            if result["model"].get(key):
+                report[key] = result["model"][key]
     return report
 
 

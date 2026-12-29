@@ -47,6 +47,8 @@ function createEditor() {
     $("save").disabled=locked || xmlPending || !revision || !changed();
     $("verify").disabled=locked || xmlPending || busy || !revision;
     $("download").disabled=xmlPending;
+    $("portable").hidden=!!unit || !model?.networks.some(n=>n.kind==="label");
+    $("portable").disabled=locked || !synced();
     $("stMode").disabled=locked || xmlPending;
     $("xmlMode").disabled=locked || !synced();
     $("xmlReset").hidden=!xmlPending;
@@ -69,7 +71,7 @@ function createEditor() {
       same()?"图文同源 · 数值为扫描末值 · 条件分支单独标注":"草稿与采样版本不同 · 左侧和监视页仍显示原版本";
   }
   function decorate() {
-    const kw=/\b(?:PROGRAM|END_PROGRAM|FUNCTION_BLOCK|END_FUNCTION_BLOCK|VAR|VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|END_VAR|IF|THEN|ELSIF|ELSE|END_IF|CASE|OF|END_CASE|FOR|TO|BY|DO|END_FOR|WHILE|END_WHILE|REPEAT|UNTIL|END_REPEAT|EXIT|RETURN|NOT|AND|OR|XOR|MOD|TRUE|FALSE|CONFIGURATION|END_CONFIGURATION|RESOURCE|END_RESOURCE|TASK|WITH|ON|BOOL|TIME|REAL|DINT|INT|ARRAY|STRUCT|END_STRUCT)\b|((?<!&#)\b\d+(?:\.\d+)?\b)/gi;
+    const kw=/\b(?:PROGRAM|END_PROGRAM|FUNCTION_BLOCK|END_FUNCTION_BLOCK|FUNCTION|END_FUNCTION|JMP|GOTO|VAR|VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|END_VAR|IF|THEN|ELSIF|ELSE|END_IF|CASE|OF|END_CASE|FOR|TO|BY|DO|END_FOR|WHILE|END_WHILE|REPEAT|UNTIL|END_REPEAT|EXIT|RETURN|NOT|AND|OR|XOR|MOD|TRUE|FALSE|CONFIGURATION|END_CONFIGURATION|RESOURCE|END_RESOURCE|TASK|WITH|ON|BOOL|TIME|REAL|DINT|INT|ARRAY|STRUCT|END_STRUCT)\b|((?<!&#)\b\d+(?:\.\d+)?\b)/gi;
     let comments=false;
     const pieces=input.value.split("\n");
     const style=i=>synced() && row() && i>=row().line && i<=row().end_line?"active":"";
@@ -153,7 +155,14 @@ function createEditor() {
       if (when) tools.push(`<button data-op="${id}">${caption}</button>`);
     }
     let name="网络 "+pad(active+1)+" · "+(pin?n.target+"."+pin:c?c.variable:n.target||n.calls?.[0]?.name||"ST");
-    if (n.kind==="instruction") {
+    if (n.kind==="label" || n.kind==="goto") {
+      if (n.kind==="label") add("rename_label","重命名标签");
+      else {
+        add("redirect","跳转目标");
+        add("guard",n.guard?"修改跳转条件":"＋ 条件");
+      }
+      add("delete","删除网络",n.can_delete);
+    } else if (n.kind==="instruction") {
       add("instruction_target","改目标",!!n.target);
       add("instruction_rhs","表达式",!!n.rhs);
       add("island","编辑整条语句");
@@ -220,20 +229,24 @@ function createEditor() {
     picker.replaceChildren(...model.units.map(u=>new Option(u.kind==="function"?"函数 · "+u.name:
       u.id?u.name+" · "+u.id:u.name,u.id)));
     picker.value=unit; picker.hidden=model.units.length<2;
-    $("unitInfo").hidden=!unit;
+    const info=[];
+    if (data.editor.vendor_count) info.push("已加载 "+data.editor.vendor_count+" 项外部声明，未验证厂商执行");
+    if ($("unitInfo").dataset.recursive && xmlSource===parsed) info.push($("unitInfo").dataset.recursive);
     if (unit) {
       const current=model.units.find(u=>u.id===unit);
       const count=model.units.filter(u=>u.name===current.name).length;
-      $("unitInfo").textContent=current.kind==="function"?
+      info.push(current.kind==="function"?
         "修改 "+current.name+" 会影响所有调用处 · 函数局部变量没有独立的扫描末值":
-        "观察 "+unit+" · 修改 "+current.name+" 定义会影响全部 "+count+" 个实例";
+        "观察 "+unit+" · 修改 "+current.name+" 定义会影响全部 "+count+" 个实例");
     }
+    $("unitInfo").textContent=info.join(" · ");
+    $("unitInfo").hidden=!info.length;
     active=Math.max(0,Math.min(select??active,model.networks.length-1));
     path=contactIndex=0;pin=""; selected="";
     decorate(); controls(); paint(tab==="edit",true);
     if (select!==null) toSource(); else fromCursor();
     if (model.warnings.length) note(model.warnings.slice(0,2).join(" "),true);
-    if (!xml.hidden && xmlSource!==input.value) refreshXml();
+    if (xmlSource!==input.value) refreshXml();
   }
   function language(useXML) {
     xml.hidden=!useXML; $("stWrap").hidden=useXML;
@@ -250,9 +263,25 @@ function createEditor() {
     try {
       const result=await call("export_ld",{source,format:"plcopen"});
       if (id!==xmlRequest || input.value!==source) return;
-      xml.value=result.xml; xmlSource=source; state();
+      xml.value=result.xml; xmlSource=source;
+      $("xmlMode").title="PLCopen LD 已同步 · 修改 XML 将重建 ST 和梯形图";
+      showRecursion(result);
+      state();
     } catch(e) {
-      if (id===xmlRequest) {xmlSource=null;language(false);problem(e);}
+      if (id===xmlRequest && input.value===source) {
+        xmlSource=null;xml.value="";
+        $("xmlMode").title="未同步 · "+e.message;
+        if (!xml.hidden) {language(false);problem(e);}
+      }
+    }
+  }
+  function showRecursion(result) {
+    const el=$("unitInfo");
+    el.dataset.recursive=result.recursive_functions?.length?
+      "递归调用 "+result.recursive_functions.join("、")+" · 仅静态检查，未验证终止和栈深度":"";
+    if (el.dataset.recursive && !el.textContent.includes(el.dataset.recursive)) {
+      el.textContent=[el.textContent,el.dataset.recursive].filter(Boolean).join(" · ");
+      el.hidden=false;
     }
   }
   $("xmlMode").onclick=()=>{
@@ -274,10 +303,16 @@ function createEditor() {
       try {
         const result=await call("import",{xml:xml.value});
         if (id!==xmlRequest) return;
-        const answer=await call("analyze",{source:result.source,unit:""});
+        let answer;
+        try {answer=await call("analyze",{source:result.source,unit});}
+        catch(e) {
+          if (!unit || id!==xmlRequest) throw e;
+          answer=await call("analyze",{source:result.source,unit:""});
+        }
         if (id!==xmlRequest) return;
         if (input.value!==answer.source) remember(input.value);
         xmlPending=false; xmlSource=answer.source;
+        showRecursion(result);
         draft(answer.source,answer,active);
         note("已从 XML 更新 ST 草稿与梯形图 · 未写入工程。");
       } catch(e) {
@@ -327,10 +362,11 @@ function createEditor() {
     const where=edit.op==="insert"?active+(row()?1:0):edit.op==="up"?active-1:edit.op==="down"?active+1:edit.to??active;
     locked=true; input.readOnly=true; state();
     try {
-      const answer=await call("change",{source:input.value,unit,edit:{network:row()?.id??-1,path,contact:contactIndex,
+      const answer=await call(edit.op==="portable"?"portable":"change",{source:input.value,unit,edit:{network:row()?.id??-1,path,contact:contactIndex,
         source_sha256:model.source_sha256,...edit}});
       if (v!==version) return;
       remember(input.value); draft(answer.source,answer,where);
+      if (edit.op==="portable") note("跳转已转换为同一扫描内的 WHILE 和 CASE，可撤销。请核对新程序并重新编译。");
       $("editModal").close();
     } catch(e) {
       if ($("editModal").open) $("formerror").textContent=e.message;
@@ -416,6 +452,7 @@ function createEditor() {
       ...keys.filter(k=>types.get(k)==="BOOL" && k.startsWith(prefix())).map(k=>k.slice(prefix().length))];
     const titles={port:"编辑指令端口",instruction_name:"修改调用名称",instruction_target:"修改赋值目标",instruction_rhs:"修改运算表达式",
       target:"修改赋值目标",rhs:"修改赋值表达式",guard:"编辑分支条件",pin:"编辑功能块引脚",wrap:"添加分支或循环",
+      rename_label:"重命名标签",redirect:"修改跳转目标",
       control:"修改 "+(n?.controls?.[level]?.kind||"")+" 控制条件",jump:"修改控制跳转",island:"编辑保留的 ST 块",
       replace:"替换触点",series:"串联触点",parallel:"并联支路",insert:"插入网络",coil:"转换为锁存线圈"};
     $("modalTitle").textContent=titles[id];
@@ -431,7 +468,8 @@ function createEditor() {
     } else if (id==="port" || id==="instruction_name") {
       const fn=n.calls[level.call], p=fn.ports[level.port];
       form=p?field(fn.name+" · "+(p.formal||p.name)+(p.type?" · "+p.type:""),"arg",p.value,
-        p.direction==="out"?model.writable:names):field("指令或实例名","arg",fn.name);
+        ["out","inout"].includes(p.direction)?model.writable:names):field("指令或实例名","arg",fn.name);
+      if (p?.direction==="inout") form+="<p>双向引脚必须绑定同类型的可写变量。显示值取自实参的扫描末值。</p>";
       if (fn.kind==="unknown") form+="<p>未找到声明。这里只检查调用格式，需由目标编译器验证引脚类型。</p>";
       toSource(false,p||fn);
     } else if (id==="instruction_rhs") {
@@ -443,6 +481,11 @@ function createEditor() {
       const choices=region.fields.filter(f=>f.editable).map(f=>[f.key,f.label]);
       form=select("控制字段","controlField",choices)+field("新值","arg","")+
         "<p>将修改第 "+region.line+" 行开始的控制结构，影响其中的所有网络。</p>";
+    } else if (id==="rename_label") {
+      form=field("新标签名","arg",n.target)+"<p>同步更新当前程序单元中指向此标签的全部跳转。</p>";
+    } else if (id==="redirect") {
+      const labels=model.networks.filter(r=>r.kind==="label").map(r=>[r.target,r.target+" · L"+r.line]);
+      form=select("目标标签","arg",labels,n.target);
     } else if (id==="jump") {
       form=select("跳转指令","arg",n.jump_options.map(k=>[k,k==="EXIT"?"EXIT · 退出循环":"RETURN · 结束调用"]),n.target);
     } else if (id==="island") {
@@ -450,11 +493,12 @@ function createEditor() {
         "<p>保留原始 ST 语义。确认后重建图形，编译验证前不会更新运行程序。</p>";
     } else if (id==="insert") {
       form=select("网络类型","kind",[["coil","普通线圈"],["set","置位 S"],["reset","复位 R"],["move","运算赋值"],["raw","功能块调用或单条 ST"],
+          ["label","声明标签"],["goto","JMP · 跳转到标签"],
           ...(n?.jump_options||[]).map(j=>[j,j==="EXIT"?"EXIT · 退出循环":"RETURN · 结束调用"])])+
         field("目标变量","dest","",model.writable)+field("导通条件或表达式","arg","",names)+
         '<p>插入到所选网络之后，沿用所在分支。新变量请先在 ST 中声明。</p>';
     } else if (id==="pin") {
-      const options=[...n.inputs,...n.results].map(k=>[k,(n.inputs.includes(k)?"输入  ":"输出  ")+k]);
+      const options=[...n.inputs,...n.results].map(k=>[k,(n.inouts?.[k]?"双向 ↔  ":n.inputs.includes(k)?"输入  ":"输出  ")+k]);
       form=select("引脚","pinname",options,pin)+field("变量或引脚参数","arg","",names);
     } else if (id==="coil") {
       form=select("锁存方式","arg",[["set","置位 S"],["reset","复位 R"]])+"<p>将原表达式作为条件，条件为假时保留原值。</p>";
@@ -484,9 +528,12 @@ function createEditor() {
     }
     if (id==="insert") $("kind").onchange=()=>{
       const jump=["EXIT","RETURN"].includes($("kind").value),raw=$("kind").value==="raw";
-      $("dest").disabled=raw||jump;$("dest").parentNode.hidden=raw||jump;
+      const branch=["label","goto"].includes($("kind").value);
+      $("dest").disabled=$("dest").parentNode.hidden=raw||jump||branch;
       $("arg").disabled=jump;$("arg").parentNode.hidden=jump;
-      $("arg").parentNode.firstChild.textContent=raw?"单条 ST（含分号）":"导通条件或表达式";
+      $("arg").parentNode.firstChild.textContent=branch?"标签名":raw?"单条 ST（含分号）":"导通条件或表达式";
+      const options=branch?model.networks.filter(r=>r.kind==="label").map(r=>r.target):names;
+      $("arglist").replaceChildren(...options.map(k=>new Option(k,k)));
     };
     $("editModal").showModal();
     const focus=$("wrapKind")||$("dest")||$("arg");focus.focus();focus.select?.();
@@ -500,6 +547,8 @@ function createEditor() {
     if (op==="insert") {
       const kind=$("kind").value, dest=$("dest").value.trim();
       if (["EXIT","RETURN"].includes(kind)) value=kind+";";
+      else if (kind==="label") value+=":";
+      else if (kind==="goto") value="JMP "+value+";";
       else if (kind!=="raw") value=["set","reset"].includes(kind)?
         `IF ${value} THEN ${dest} := ${kind==="set"?"TRUE":"FALSE"}; END_IF;`:`${dest} := ${value};`;
     }
@@ -508,6 +557,7 @@ function createEditor() {
   $("cancel").onclick=()=>$("editModal").close();
   $("wrap").onclick=()=>edit("wrap");
   $("insert").onclick=()=>edit("insert");
+  $("portable").onclick=()=>change({op:"portable",to:0});
   props.onclick=e=>{const id=e.target.closest("[data-op]")?.dataset.op;if(id) edit(id);};
   const slotOf=e=>{
     const hit=e.target.closest("[data-contact]")?.dataset;
@@ -519,6 +569,8 @@ function createEditor() {
     const pinName=e.target.closest("[data-pin]")?.dataset.pin;
     const region=e.target.closest("[data-region]")?.dataset.region;
     const action=e.target.closest("[data-action]")?.dataset.action;
+    const follow=e.target.closest("[data-follow]")?.dataset.follow;
+    if (follow!=null) return choose(Number(follow));
     const fn=e.target.closest("[data-call]")?.dataset;
     choose(Number(id),false,slotOf(e),pinName);
     if (fn) edit(fn.port==null?"instruction_name":"port",{call:Number(fn.call),port:fn.port==null?undefined:Number(fn.port)});
@@ -656,7 +708,7 @@ function createEditor() {
       const failed=report.runs.some(run=>run.summary.failed);
       const detail=f?"首处差异 "+f.scenario+"  #"+f.scan+"  "+f.elapsed_ms+" ms  "+f.signal+
         "  "+text(f.before,f.signal)+" → "+text(f.after,f.signal)+" · 共 "+report.differences+" 处差异":"所测接口值一致";
-      note(title+" · "+detail+(failed?" · 有验收场景失败":" · 两版均通过场景验收"),!!f || failed);
+      note(title+(report.jumps_translated?" · 已转换 JMP":"")+" · "+detail+(failed?" · 有验收场景失败":" · 两版均通过场景验收"),!!f || failed);
     } catch(e) {problem(e);} finally {busy=false;state();}
   };
   $("import").onclick=()=>$("xml").click();

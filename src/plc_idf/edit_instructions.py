@@ -66,9 +66,27 @@ def _shadow(text):
     return "".join(chars)
 
 
+class _Functions(dict):
+    """Ordered function arguments and the subset that must be writable."""
+
+    def __init__(self):
+        super().__init__()
+        self.inouts = {}
+
+
 def _functions(model):
-    """Read complete scalar input signatures from prior FUNCTION headers."""
-    result, seen = {}, set()
+    """Read scalar signatures prior to PROGRAM or supplied by the unit view."""
+    from .plcopen_vendor import vendor_signatures
+
+    if hasattr(model, "unit_functions"):
+        return model.unit_functions
+    result = _Functions()
+    vendor = vendor_signatures()
+    seen = set(vendor)
+    for name, sig in vendor.items():
+        if sig.kind == "function":
+            result[name] = sig.inputs, sig.result
+            result.inouts[name] = set(sig.inouts)
     parser = copy(model)
     for i in range(model.first):
         if model.words[i] != "FUNCTION":
@@ -78,23 +96,30 @@ def _functions(model):
             name = parser.take()
             if name in seen:
                 result.pop(name, None)
+                result.inouts.pop(name, None)
                 continue
             seen.add(name)
             parser.take(":")
             output = parser._resolve(parser.take())
             _require(isinstance(output, str) and output in WATCH_TYPES)
-            inputs = {}
+            inputs, refs = {}, set()
             while parser.peek() in _SECTIONS:
                 section = parser.peek()
-                _require(section not in ("VAR_OUTPUT", "VAR_IN_OUT"))
+                _require(section != "VAR_OUTPUT")
+                pos = parser.at
                 fields = parser._section()
-                if section == "VAR_INPUT":
+                if section == "VAR_IN_OUT":
+                    _require(fields and not {":=", "RETAIN", "NON_RETAIN", "CONSTANT"}.intersection(
+                        parser.words[pos:parser.at]))
+                    refs.update(fields)
+                if section in ("VAR_INPUT", "VAR_IN_OUT"):
                     for pin, spec in fields.items():
                         kind = parser._resolve(spec)
                         _require(pin not in inputs and isinstance(kind, str) and kind in WATCH_TYPES)
                         inputs[pin] = kind
             _require(parser.at < model.first and parser.peek() not in ("VAR_EXTERNAL", "VAR_GLOBAL"))
             result[name] = inputs, output
+            result.inouts[name] = refs
         except _Unsupported:
             continue
     return result
@@ -104,16 +129,19 @@ def _describe(model, functions, call, name):
     """Describe only known formal mappings. Never infer types from actuals."""
     ports = call["ports"]
     named = any(p["direction"] != "arg" for p in ports)
-    outputs = set()
+    outputs, refs = set(), set()
     result = None
     if name in functions:
         kind = "function"
         pins, result = functions[name]
-    elif call["role"] == "statement" and call["parent"] is None and model.types.get(name) in model.block_pins:
+        refs = functions.inouts.get(name, set())
+    elif (call["role"] == "statement" and call["parent"] is None
+          and (model.types.get(name) in model.block_pins or name in model.procedures)):
         kind = "block"
-        block = model.types[name]
+        block = name if name in model.procedures else model.types[name]
         pins = model.block_pins[block]
         outputs = model.block_outputs[block]
+        refs = model.block_inouts.get(block, set())
     elif name not in model.user_functions and name not in model.types:
         try:
             pins = dict.fromkeys(function_pins(name, len(ports)))
@@ -136,6 +164,8 @@ def _describe(model, functions, call, name):
         call["result_type"] = result
     for port, key in zip(ports, formals):
         port["formal"] = key
+        if key in refs:
+            port["direction"] = "inout"
         if pins[key]:
             port["type"] = pins[key]
 
@@ -350,10 +380,11 @@ class _DeclaredCalls:
     def _call_expression(self, name, start, depth):
         if name not in self.functions:
             return super()._call_expression(name, start, depth)
-        _require(name not in self.types)
+        _require(name not in self.types or name == self.function_result)
         inputs, result = self.functions[name]
+        refs = self.functions.inouts.get(name, set())
         self.take("(")
-        order, used = list(inputs), set()
+        order, used, bound = list(inputs), set(), set()
         named = self.words[self.at+1:self.at+2] == [":="]
         while self.peek() != ")":
             _require(len(used) < len(inputs))
@@ -363,7 +394,15 @@ class _DeclaredCalls:
             else:
                 formal = order[len(used)]
             _require(formal in inputs and formal not in used)
-            _check_type(self._expression(1, depth + 1), inputs[formal])
+            if formal in refs:
+                variable = self.take()
+                _require(_REFERENCE.fullmatch(variable) and self.writable(variable)
+                         and self.assignable_type(variable) == inputs[formal] and variable not in bound
+                         and not any(r.get("counter") == variable for r in getattr(self, "controls", ())),
+                         "VAR_IN_OUT 必须绑定同类型、无别名的可写变量。")
+                bound.add(variable)
+            else:
+                _check_type(self._expression(1, depth + 1), inputs[formal])
             used.add(formal)
             if self.peek() != ")":
                 self.take(",")
@@ -388,6 +427,8 @@ def _validate_input(model, value, expected):
     parser = _Input(value)
     parser.inherit_types(model)
     parser.functions = model.functions if isinstance(model, TypedEditor) else _functions(model)
+    parser.function_result = getattr(model, "function_result", None)
+    parser.writable = model.writable
     _check(not ((_RESERVED | _DECLARATIONS).intersection(parser.words)
                 - {"TRUE", "FALSE", "NOT", *_OPERATORS}), "实参不能包含声明或控制关键字。")
     try:
@@ -409,13 +450,19 @@ class TypedEditor(_DeclaredCalls, _Editor):
 
     def __init__(self, source):
         super().__init__(source)
-        self.functions = {}
+        self.functions = _Functions()
+        self.function_result = None
         self.signatures = {}
 
     def _header(self):
-        from .plcopen_pous import signatures
+        from .plcopen_pous import owner, signatures
+        from .plcopen_vendor import vendor_signatures
 
         super()._header()
+        owner_info = owner()
+        if owner_info and owner_info.result:
+            self.function_result = owner_info.name
+        _require(not self.user_functions.intersection(vendor_signatures()), "vendor function name conflict")
         self.functions = _functions(self)
         for name, sig in signatures().items():
             _require(name not in self.definitions and name not in BLOCK_PINS)
@@ -423,24 +470,34 @@ class TypedEditor(_DeclaredCalls, _Editor):
                 _require(not sig.outputs and sig.result in WATCH_TYPES and name not in self.block_pins)
                 if name in self.functions:
                     inputs, result = self.functions[name]
-                    _require(list(inputs.items()) == list(sig.inputs.items()) and result == sig.result)
+                    _require(list(inputs.items()) == list(sig.inputs.items()) and result == sig.result
+                             and self.functions.inouts.get(name, set()) == set(sig.inouts))
                 self.functions[name] = dict(sig.inputs), sig.result
+                self.functions.inouts[name] = set(sig.inouts)
             else:
-                _require(sig.kind == "functionBlock" and not sig.inputs.keys() & sig.outputs.keys())
+                _require(sig.kind in ("functionBlock", "procedure") and not sig.inputs.keys() & sig.outputs.keys())
                 fields = {**sig.inputs, **sig.outputs}
                 if name in self.block_pins:
-                    _require(fields == self.block_pins[name] and set(sig.outputs) == self.block_outputs[name])
+                    _require(fields == self.block_pins[name] and set(sig.outputs) == self.block_outputs[name]
+                             and set(sig.inouts) == self.block_inouts.get(name, set()))
                 self.block_pins[name] = fields
                 self.block_outputs[name] = set(sig.outputs)
+                self.block_inouts[name] = set(sig.inouts)
+                if sig.kind == "procedure":
+                    self.procedures.add(name)
         for name, fields in self.block_pins.items():
             outputs = self.block_outputs[name]
             self.signatures[name] = dict(kind="block",
                 inputs={k: t for k, t in fields.items() if k not in outputs},
                 outputs={k: t for k, t in fields.items() if k in outputs})
+            if self.block_inouts.get(name):
+                self.signatures[name]["inouts"] = {k: t for k, t in fields.items() if k in self.block_inouts[name]}
         for name, (inputs, result) in self.functions.items():
             _require(name not in self.block_pins and name not in FUNCTION_NAMES
                      and name not in WATCH_TYPES and name not in _RESERVED)
             self.signatures[name] = dict(kind="function", inputs=inputs, outputs={"OUT": result})
+            if self.functions.inouts.get(name):
+                self.signatures[name]["inouts"] = {k: t for k, t in inputs.items() if k in self.functions.inouts[name]}
         self.user_functions.update(self.functions)
 
     def validate_expression(self, text, expected=None):
@@ -508,8 +565,13 @@ def apply_instruction(model, graph, edit):
             _check(op == "port", "未知的调用编辑操作。")
             port = _index(edit.get("port"), call["ports"], "端口")
             _check(port["editable"], "此参数包含注释、字符串或超过长度限制，请编辑 ST。")
-            if port["direction"] == "out":
+            if port["direction"] in ("out", "inout"):
                 _destination(model, row, value, port.get("type"))
+                if port["direction"] == "inout":
+                    _check(_REFERENCE.fullmatch(_Model(value).words[0]), "VAR_IN_OUT 需要静态可写变量。")
+                    _check(not any(other is not port and other["direction"] == "inout"
+                                   and _Model(other["value"]).words == _Model(value).words
+                                   for other in call["ports"]), "VAR_IN_OUT 不允许别名。")
             else:
                 _validate_input(model, value, port.get("type"))
             a, b = port["start"], port["end"]
@@ -519,6 +581,8 @@ def apply_instruction(model, graph, edit):
         expected = model.assignable_type(row["target"]) if row["rhs"] == model.source[a:call["end"]] else None
         _validate_input(model, expression, expected)
     checked, after = _read(result)
+    if hasattr(model, "unit_functions"):
+        checked.unit_functions = model.unit_functions
     fresh = project_instructions(checked, after)["networks"]
     _check(len(rows) == len(fresh), "调用编辑改变了网络边界。")
     for old, new in zip(rows, fresh, strict=True):
@@ -530,6 +594,14 @@ def apply_instruction(model, graph, edit):
                        for p, q in zip(left["fields"], right["fields"])),
                    "修改后无法验证原有控制条件。")
     changed = fresh[index]
+    for known in changed.get("calls", []):
+        mutable = [pin for pin in known["ports"] if pin["direction"] == "inout"]
+        if mutable and known["kind"] == "function":
+            _check(known["parent"] is None and changed.get("rhs") == result[known["start"]:known["end"]],
+                   "带 VAR_IN_OUT 的函数须独立赋值。")
+            _check(all(_Model(port["value"]).words != [changed["target"]] for port in mutable),
+                   "函数结果不能覆盖 VAR_IN_OUT 参数。")
+            _validate_input(model, changed["rhs"], model.assignable_type(changed["target"]))
     if validate_call == "block":
         _check(changed["kind"] == "block", "改名后功能块签名与现有实参不匹配。")
     preserved_body = row["kind"] == changed["kind"] == "st" and row["text"] == changed["text"]

@@ -79,6 +79,19 @@ class _Model(_Expressions):
                                if word == "FUNCTION"}
         self.block_pins = dict(BLOCK_PINS)
         self.block_outputs = {name: _OUTPUTS.intersection(pins) for name, pins in BLOCK_PINS.items()}
+        self.block_inouts = {}
+        self.procedures = set()
+        # External declarations are scoped to one file conversion / HTTP
+        # request. They describe pins only and never import a vendor library.
+        from .plcopen_vendor import vendor_signatures
+        for name, sig in vendor_signatures().items():
+            if sig.kind == "function":
+                continue
+            if sig.kind == "procedure":
+                self.procedures.add(name)
+            self.block_pins[name] = {**sig.inputs, **sig.outputs}
+            self.block_outputs[name] = set(sig.outputs)
+            self.block_inouts[name] = set(sig.inouts)
         self.fb_ranges, self.instances, self.private = {}, {}, {}
         self.definitions = {}
         self.header_read = False
@@ -94,6 +107,8 @@ class _Model(_Expressions):
         self.user_functions = parent.user_functions
         self.block_pins = parent.block_pins
         self.block_outputs = parent.block_outputs
+        self.block_inouts = parent.block_inouts
+        self.procedures = parent.procedures
 
     def _type(self, name, scope):
         if name in scope:
@@ -171,7 +186,8 @@ class _Model(_Expressions):
         """Read one IEC field type, without executing an initializer."""
         _require(depth <= 12)
         kind = self.take()
-        _require(_IDENT.fullmatch(kind))
+        _require(_IDENT.fullmatch(kind) or kind in self.block_pins)
+        _require(kind not in self.procedures)
         if kind == "STRUCT":
             return self._fields("END_STRUCT", depth + 1)
         if kind != "ARRAY":
@@ -242,7 +258,7 @@ class _Model(_Expressions):
                          and block not in self.block_pins and block not in self.fb_ranges
                          and block not in WATCH_TYPES)
                 start = self.at
-                pins, outputs, members = {}, set(), {}
+                pins, outputs, inouts, members = {}, set(), set(), {}
                 supported = True
                 while self.peek() in _SECTIONS:
                     section = self.peek()
@@ -250,8 +266,8 @@ class _Model(_Expressions):
                     _require(not members.keys() & fields.keys())
                     members.update(fields)
                     if section == "VAR_IN_OUT":
-                        supported = False
-                    if section in ("VAR_INPUT", "VAR_OUTPUT"):
+                        inouts.update(fields)
+                    if section in ("VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"):
                         for name, spec in fields.items():
                             kind = self._resolve(spec)
                             if isinstance(kind, str) and kind in WATCH_TYPES:
@@ -268,6 +284,7 @@ class _Model(_Expressions):
                 if supported:
                     self.block_pins[block] = pins
                     self.block_outputs[block] = outputs
+                    self.block_inouts[block] = inouts
         self.at = saved
         self.header_read = True
 
@@ -419,9 +436,13 @@ class _Model(_Expressions):
         return rung
 
     def call(self, target, guard):
-        block = self.types.get(target)
+        procedure = target in self.procedures
+        _require(not procedure or target not in self.types)
+        block = target if procedure else self.types.get(target)
         _require(block in self.block_pins)
         fields, results = self.block_pins[block], self.block_outputs[block]
+        refs = self.block_inouts.get(block, set())
+        bound, observed = {}, {}
         self.take("(")
         pins, outputs, ranges = {}, {}, {}
         inputs = [p for p in fields if p not in results]
@@ -438,18 +459,36 @@ class _Model(_Expressions):
             if pin in results:
                 outputs[pin] = self.take()
                 _require(self.kind(outputs[pin]) == fields[pin])
+                observed[pin] = outputs[pin]
+            elif pin in refs:
+                # An IN_OUT is one writable variable shared with the caller,
+                # never an expression evaluated twice, a constant or a guess.
+                word = self.take()
+                _require(self.assignable_type(word)==fields[pin] and not self.is_dynamic(word)
+                         and word not in bound.values() and
+                         not any(r.get("counter")==word for r in getattr(self,"controls",())))
+                _require(not hasattr(self,"writable") or self.writable(word))
+                pins[pin] = self.span(start, self.at, original=True)
+                bound[pin] = observed[pin] = word
             else:
                 self.expression()
                 self.verify_expression(fields[pin])
                 pins[pin] = self.span(start, self.at, original=True)
+                if self.at == start+1 and self.assignable_type(self.words[start]):
+                    observed[pin] = self.words[start]
             ranges[pin] = [self.tokens[start].start(), self.tokens[self.at - 1].end()]
             if self.peek() != ")":
                 self.take(",")
                 _require(self.peek() != ")")
         self.take(")")
+        _require(bound.keys()==refs and not set(bound.values()).intersection(outputs.values()))
+        if procedure:
+            _require(set(pins)==set(inputs))
         self.budget -= len(fields)
         _require(self.budget >= 0)
         return {"kind": "block", "block": block, "pins": pins, "inputs": inputs,
+                **({"inouts":bound} if bound else {}),
+                **({"procedure":True,"observed":observed} if procedure else {}),
                 "pin_types": fields.copy(), "pin_ranges": ranges, "positional": positional,
                 "results": [p for p in fields if p in results],
                 "outputs": outputs, "paths": self.paths(guard)}
@@ -516,7 +555,9 @@ class _Model(_Expressions):
                     writes[region["counter"]] = index
                 if any(field.get("opaque") for field in region.get("fields", [])):
                     opaque = index
-            for name in (rung["target"], *rung.get("outputs", {}).values()):
+            if rung.get("procedure"):
+                opaque = index
+            for name in (rung["target"], *rung.get("outputs", {}).values(), *rung.get("inouts", {}).values()):
                 if self.is_dynamic(name):
                     arrays[re.sub(r"\s", "", name.partition("[")[0])] = index
                 elif name:

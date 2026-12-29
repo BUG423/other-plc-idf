@@ -73,6 +73,29 @@ def _sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def _guard_inline_calls(path):
+    """Keep MatIEC's executable call adapters out of the init-only C unit.
+
+    In the pinned stage4/generate_c/generate_c_inlinefcall.cc, a function
+    with writable arguments gets a static inline adapter in POUS.c. The
+    matching declaration and implementation in generate_c.cc have the
+    __POUS_INIT_ONLY__ guard but that adapter lacks it. Config0.c defines
+    this macro and therefore sees an undeclared callee on C11 compilers.
+    Apply the same guard to these exact adapters only, after trace generation
+    has checked the unmodified compiler output. Res0.c retains every call.
+    The local build snapshot records the resulting bytes and adapter count.
+    """
+    source = path.read_text()
+    pattern = re.compile(
+        r"^static inline (?P<type>[A-Z_][A-Z0-9_]*) __[A-Z_][A-Z0-9_]*[0-9]\("
+        r"[^{};#]*_data__ \*data__\)\n\{\n  (?P=type) __res;\n"
+        r"[^{}#]*?^  return __res;\n\}$", re.MULTILINE)
+    guarded, count = pattern.subn(r"#ifndef __POUS_INIT_ONLY__\n\g<0>\n#endif", source)
+    if count:
+        path.write_text(guarded)
+    return count
+
+
 def _write_json(path, record):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -795,6 +818,7 @@ class OpenLinuxBackend:
         watch, addresses, offsets = _observation(header, text, contract, trace)
         if trace:
             instrument(text, compiler, self.toolchain_dir / "lib", generated, offsets, sites=watch["trace_sites"])
+        adapters = _guard_inline_calls(generated_names["pous.c"])
         runner_template = _render_runner(profile, normalized_signals, watch["watch_types"],
                                          addresses, watch.get("trace_sites"))
         runner_hash = hashlib.sha256(runner_template.encode()).hexdigest()
@@ -804,6 +828,8 @@ class OpenLinuxBackend:
         cc_record = {"command": cc,
                      "version": subprocess.run([cc, "--version"], capture_output=True,
                                                text=True, check=True).stdout.splitlines()[0]}
+        if adapters:
+            cc_record["init_guard"] = {"adapters": adapters, "pous_sha256": _sha(generated_names["pous.c"])}
         # Host platform is part of the program identity: identical machine
         # architectures (x86_64/arm64) must not collide across Linux and macOS.
         program_hash = _digest({"source_sha256": source_hash, "profile": profile, "signals": normalized_signals, "cycle_ms": cycle_ms,

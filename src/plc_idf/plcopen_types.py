@@ -20,7 +20,8 @@ from .ladder_import import _Field, _SCOPES, _bool, _fields, _literal, _name, _on
 from .open_contract import INTEGER_RANGES, structural_st_text, validate_signals
 from .watch_logic import _Model, _Unsupported
 
-_TAGS = {scope: tag for tag, scope in _SCOPES.items()}
+_GROUPS = {**_SCOPES, "inOutVars": "VAR_IN_OUT"}
+_TAGS = {scope: tag for tag, scope in _GROUPS.items()}
 _FLAGS = {"RETAIN": "retain", "NON_RETAIN": "nonretain", "CONSTANT": "constant"}
 _INTS = INTEGER_RANGES | _WATCH_INT
 _MAX = 128 * 1024
@@ -209,7 +210,8 @@ class _Reader:
 
             _attrs(child, "name")
             _only(child)
-            name = _name(child.get("name")).upper()
+            raw = child.get("name", "")
+            name = ".".join(_name(part).upper() for part in raw.split("."))
             earlier = signature(name)
             if name in BLOCK_PINS or earlier and earlier.kind == "functionBlock":
                 _require(allow_block, "FB instances must be local program variables")
@@ -268,8 +270,11 @@ def read_types(root, pou, name: str, map_io=False):
     non-aliased BOOL I/Q bits to memory. Invalid input raises ValueError.
     Input elements are not modified. No file, compiler or controller access.
     """
+    from .plcopen_pous import owner, signature
+
     _require(type(map_io) is bool, "map_io must be boolean")
     name = _identifier(name)
+    _require(not signature(name), "program name conflicts with an instruction")
     reader, fields, lines = _Reader(), {}, []
     definitions = _one(_one(root, "types"), "dataTypes", optional=True)
     if definitions is not None:
@@ -281,7 +286,8 @@ def read_types(root, pou, name: str, map_io=False):
             _attrs(definition, "name")
             _only(definition, "baseType")
             identity = _identifier(definition.get("name"))
-            _require(identity.upper() not in reader.known and identity.upper() != name.upper(),
+            _require(identity.upper() not in reader.known and identity.upper() != name.upper()
+                     and signature(identity) is None,
                      "duplicate or conflicting IEC type")
             desc = reader.spec(_one(definition, "baseType"), definition=True)
             lines.append(f"    {identity} : {desc};")
@@ -290,7 +296,7 @@ def read_types(root, pou, name: str, map_io=False):
     lines.append("PROGRAM " + name)
     interface = _one(pou, "interface")
     _attrs(interface)
-    _only(interface, *_SCOPES)
+    _only(interface, *_GROUPS)
     # Delegate physical bit address interpretation and alias checks to the
     # existing importer. Unlocated fields may use wider or aggregate types.
     located = ET.Element("interface")
@@ -307,12 +313,20 @@ def read_types(root, pou, name: str, map_io=False):
         flags = [flag for flag, attr in _FLAGS.items() if _bool(group.get(attr, "false"))]
         _require(len(flags) <= 1 and (flags != ["CONSTANT"] or group.tag == "localVars"),
                  "unsupported or conflicting variable qualifiers")
+        if group.tag == "inOutVars":
+            _require(owner() and not flags and len(group), "VAR_IN_OUT requires an unqualified helper interface")
         current = None
         for item in group:
             address = bound.get(item.get("name", "").upper())
-            scope = address.scope if address else _SCOPES[group.tag]
+            scope = address.scope if address else _GROUPS[group.tag]
             field = reader.member(item, scope)
             key = field.name.upper()
+            if signature(key):
+                _require(owner() and owner().name == key and scope == "VAR_OUTPUT"
+                         and owner().result == field.kind, "variable conflicts with an instruction")
+            if scope == "VAR_IN_OUT":
+                _require(field.initial is None and owner().inouts.get(key) == field.kind,
+                         "invalid VAR_IN_OUT type or initializer")
             _require(key not in fields and key != name.upper() and key not in reader.known,
                      "duplicate or conflicting IEC variable")
             fields[key] = field

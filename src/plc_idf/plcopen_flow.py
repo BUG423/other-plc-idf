@@ -147,6 +147,7 @@ class Lower:
     def __init__(self, graph):
         self.networks = graph["networks"]
         self.controls = graph["controls"]
+        self.reserved = {n["target"].upper() for n in self.networks if n["kind"] == "label"}
         self.items = []
         for tag, index, *rest in graph["flow"]:
             if tag == "syntax":
@@ -167,13 +168,29 @@ class Lower:
         return self.items[self.i-1][1]
 
     def fresh(self, prefix):
-        self.serial += 1
-        return f"{prefix.upper()}{self.serial}"
+        while True:
+            self.serial += 1
+            name = f"{prefix.upper()}{self.serial}"
+            if name not in self.reserved:
+                return name
 
     def add(self, *args):
         self.steps.append(Step(*args))
 
     def branch(self, end_loop):
+        # Direct inverse of explicit_body's conditional transfers. Avoid
+        # manufacturing a second pair of labels on each XML round trip.
+        if self.reserved and [tag for tag, _ in self.items[self.i:self.i+5]] == [
+                "IF", "condition", "THEN", "network", "END_IF"]:
+            row = self.networks[self.items[self.i+3][1]]
+            if row["kind"] == "goto" or (row["kind"] == "jump" and row["target"].upper() == "RETURN"):
+                test = expression(self.items[self.i+1][1])
+                if row["kind"] == "goto":
+                    self.add("jump", row["target"].upper(), test)
+                else:
+                    self.add("return", "", test)
+                self.i += 5
+                return
         case = self.peek() == "CASE"
         if case:
             self.take("CASE")
@@ -244,7 +261,9 @@ class Lower:
                 row = self.networks[self.take("network")]
                 _require(row["kind"] != "st", "unresolved instructions require a declared IEC signature")
                 target = row["target"].upper()
-                if row["kind"] == "jump":
+                if row["kind"] in ("label", "goto"):
+                    self.add("label" if row["kind"] == "label" else "jump", target)
+                elif row["kind"] == "jump":
                     if target == "RETURN":
                         self.add("return")
                     else:
@@ -267,6 +286,9 @@ class Lower:
         """Return ordered steps, rejecting incomplete program flows."""
         self.sequence()
         _require(self.i == len(self.items) and self.steps, "incomplete LD flow")
+        if self.reserved or any(n["kind"] == "goto" for n in self.networks):
+            from .plcopen_jumps import validate_steps
+            validate_steps(self.steps)
         return self.steps
 
 

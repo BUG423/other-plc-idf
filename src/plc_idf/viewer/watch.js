@@ -178,14 +178,24 @@ function drawCoil(r,x,y,total) {
 
 // Show actual block pins, including the elapsed time and state accumulated by
 // MatIEC. An unconditional FB call is not a TRUE output or proof of activity.
+function pinReading(r,k) {
+  // A reference or an uninstantiated call has no independent pin sample.
+  // Only a direct binding identifies the actual argument's scan-end value.
+  const ref = r.inouts?.[k];
+  const key = ref || (r.procedure ? r.observed?.[k] : r.target+"."+k);
+  const v = key ? value(key) : null;
+  const desc = (ref?"↔ ":"")+k+"  "+text(v,key);
+  const hint = key ? (ref || r.procedure ? "实参扫描末值 · " : "")+key+" · "+text(v,key) : "无独立采样";
+  return {key:key||"",v,desc,hint};
+}
 function drawBlock(r,x,y,w,inputs,outputs) {
   const rows = Math.max(1,inputs.length,outputs.length), h = 32 + 23*rows;
   const left = x-w/2, top = y-h/2;
   let html = `<rect class="block" x="${left}" y="${top}" width="${w}" height="${h}" rx="4"/>
     <rect class="block-title" x="${left+1}" y="${top+1}" width="${w-2}" height="24" rx="3"/>`;
-  html += label(left+12,top+17,r.block,"label","start")+label(left+w-12,top+17,r.target,"note","end");
+  html += label(left+12,top+17,r.block,"label","start")+label(left+w-12,top+17,r.procedure?"过程":r.target,"note","end");
   function pin(k,i,out) {
-    const key = r.target+"."+k, v = value(key), desc = k+"  "+text(v,key);
+    const {key,v,desc,hint} = pinReading(r,k);
     const yy = top+42+i*23;
     const link = out ? r.outputs[k] : r.pins[k];
     let row = label(left+(out?w-12:12),yy,desc,tone(v)+" "+picked(key),out?"end":"start");
@@ -194,15 +204,22 @@ function drawBlock(r,x,y,w,inputs,outputs) {
       row += wire(a,yy-4,b,yy-4,v);
       row += label(b+(out?6:-6),yy,link,"note",out?"start":"end");
     }
-    return `<g data-pin="${esc(k)}">${element(key,row,key+" · "+text(v,key))}</g>`;
+    return `<g data-pin="${esc(k)}">${element(key,row,hint)}</g>`;
   }
   inputs.forEach((k,i)=>html+=pin(k,i,false));
   outputs.forEach((k,i)=>html+=pin(k,i,true));
   return html;
 }
 
-function drawing(r, available) {
+function drawing(r, available, editable) {
   if (r.kind==="st") return `<pre class="raw">${esc(r.text)}</pre>`;
+  if (r.kind==="goto" || r.kind==="label") {
+    const jump=r.kind==="goto", dest=pad(r.destination+1);
+    const name=esc(r.target)+(jump?"":":");
+    const target=editable?`<button data-action="${jump?"redirect":"rename_label"}">${name}</button>`:`<b>${name}</b>`;
+    const follow=jump && editable?`<button data-follow="${r.destination}">定位网络 ${dest} ↗</button>`:"";
+    return `<div class="jump"><span>${jump?(r.destination>r.id?"↳":"↰"):"⚑"}</span>${jump?"JMP":"标签"} ${target} ${follow}</div>`;
+  }
   if (r.kind==="jump") return '<div class="jump"><span>↱</span><b>'+esc(r.target)+
     '</b> '+(r.target==="EXIT"?"退出当前循环":"结束当前调用")+'</div>';
   const block = r.kind==="block", move = r.kind==="move";
@@ -212,7 +229,7 @@ function drawing(r, available) {
   const guarded = !r.paths.length || cols>0;
   const longest = arr => Math.max(0,...arr.map(s=>s.length));
   const fieldWidth = Math.max(134, 8*longest(paths.flat().map(c=>c.variable+(c.op?"      ":"")))+34);
-  const pinWidth = names => 8*longest(names.map(k=>k+"  "+text(value(r.target+"."+k),r.target+"."+k)));
+  const pinWidth = names => 8*longest(names.map(k=>pinReading(r,k).desc));
   const boxWidth = block ? Math.max(272, 8*(r.target.length+r.block.length)+60,
     60+pinWidth(inputs)+pinWidth(outputs)) : 0;
   const margin = block ? Math.max(135, 8*longest([...Object.values(r.pins),...Object.values(r.outputs)])+55) : 0;
@@ -314,7 +331,7 @@ function instructionPins(n,editable) {
       const link=p.child==null?esc(p.value):"↳ "+esc(n.calls[p.child].name);
       const label=esc(p.formal||p.name);
       const info=p.type?" · "+p.type:"";
-      const arrow=p.direction==="out"?" → ":p.direction==="arg" && !p.formal?" · ":" ← ";
+      const arrow=p.direction==="inout"?" ↔ ":p.direction==="out"?" → ":p.direction==="arg" && !p.formal?" · ":" ← ";
       return item(`<b>${label}</b>${arrow}${link}`+(p.variable?tag(p.variable):""),
         title+info+" · "+p.value+(p.variable?" · 扫描末值":""),p.editable?`data-call="${call.id}" data-port="${i}"`:"");
     });
@@ -352,7 +369,7 @@ function networkBody(n,width,editable=false,prefix="") {
     }
     const header=parts.filter(Boolean).join("");
     return (header?'<div class="scope">'+header+"</div>":"")+
-      (n.kind==="instruction"?"":drawing(n,width))+instructionPins(n,editable);
+      (n.kind==="instruction"?"":drawing(n,width,editable))+instructionPins(n,editable);
   } finally {hasSample=status;pointScope="";}
 }
 function ladder() {

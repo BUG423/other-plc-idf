@@ -39,14 +39,16 @@ def _projection(source):
         elif kind in BLOCK_PINS:
             declared.update({name+"."+pin: typ for pin, typ in BLOCK_PINS[kind].items()})
     for n in graph["networks"]:
-        if n["kind"] == "block":
+        if n["kind"] == "block" and not n.get("procedure"):
             for k in (*n["inputs"], *n["results"]):
-                declared.setdefault(n["target"]+"."+k, n["pin_types"][k])
+                if k not in n.get("inouts", {}):
+                    declared.setdefault(n["target"]+"."+k, n["pin_types"][k])
     return {**{k:graph[k] for k in ("networks", "references", "warnings", "indexed")},
             "declared": declared}
 
 
 def _project(root, manifest, mode):
+    from .plcopen_vendor import project_catalog, vendor_scope, catalog_hash
     source = vr._read(root / manifest["source"], 1024 * 1024).decode("utf-8-sig")
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     external = manifest["schema_version"] == 3
@@ -58,10 +60,15 @@ def _project(root, manifest, mode):
     cycle = task.get("cycle_ms")
     if cycle is not None and (type(cycle) is not int or cycle <= 0):
         raise ValueError("task.cycle_ms must be a positive integer")
+    catalog = project_catalog(root)
+    with vendor_scope(catalog):
+        graph = _projection(source)
+    if catalog:
+        graph.update(vendor_catalog_sha256=catalog_hash(catalog), vendor_execution_verified=False)
     return {"project": manifest["name"], "mode": mode, "source": source,
             "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
             "target": manifest["target"]["id"] if external else "open-linux",
-            "signals": signals, "cycle_ms": cycle, **_projection(source)}
+            "signals": signals, "cycle_ms": cycle, **graph}
 
 
 def _frame(sample):

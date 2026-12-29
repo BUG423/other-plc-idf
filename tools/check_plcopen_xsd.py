@@ -2,7 +2,8 @@
 """Offline TC6 2.01 XSD regression check, independent of the PLC-IDF runtime.
 
 Pass an original local PLCopen XSD and, optionally, UTF-8 XML files. Default
-checks cover the Boolean, extended, typed and control-flow emitters. The checker calls
+checks cover the Boolean, extended, typed and control-flow emitters, including
+POUs, references, jumps and illustrative external signatures. The checker calls
 xmllint with networking disabled. No SDK installation, device or PLC execution
 is involved. See docs/usage/PLCOPEN_XSD.md for the pinned schema source.
 """
@@ -65,6 +66,79 @@ def _examples():
         First(Amount := Amount, Total => Total);
         END_PROGRAM"""
     yield "multi-pou", export_flow(helpers)["xml"].encode("utf-8")
+    yield from _advanced_examples()
+
+
+def _advanced_examples():
+    """Exercise TC6 call and control-flow shapes using only synthetic input."""
+    from plc_idf.plcopen_ld import export_flow
+    from plc_idf.plcopen_vendor import SCHEMA, parse_vendor, vendor_scope
+
+    # Offline examples for a 20 ms task. Counts are small unitless integers
+    # (0..8). All values start at zero or FALSE without retention or I/O.
+    recursion = """FUNCTION IsEven : BOOL
+        VAR_INPUT N : INT; END_VAR
+        IF N <= 0 THEN IsEven := TRUE; ELSE IsEven := IsOdd(N - 1); END_IF;
+        END_FUNCTION
+        FUNCTION IsOdd : BOOL
+        VAR_INPUT N : INT; END_VAR
+        IF N <= 0 THEN IsOdd := FALSE; ELSE IsOdd := IsEven(N - 1); END_IF;
+        END_FUNCTION
+        PROGRAM MAIN
+        VAR_INPUT Count : INT; END_VAR
+        VAR_OUTPUT Even : BOOL; END_VAR
+        Even := IsEven(Count);
+        END_PROGRAM"""
+    references = """FUNCTION_BLOCK Advance
+        VAR_INPUT StepN : INT; END_VAR
+        VAR_IN_OUT Value : INT; END_VAR
+        Value := Value + StepN;
+        END_FUNCTION_BLOCK
+        PROGRAM MAIN
+        VAR_INPUT Count : INT; END_VAR
+        VAR_OUTPUT ResultN : INT; END_VAR
+        VAR Worker : Advance; END_VAR
+        ResultN := Count;
+        Worker(StepN := 1, Value := ResultN);
+        END_PROGRAM"""
+    jumps = """PROGRAM MAIN
+        VAR_INPUT Skip, Fast : BOOL; END_VAR
+        VAR_OUTPUT ResultN : INT; END_VAR
+        ResultN := 0;
+        IF Skip THEN JMP Finish; END_IF;
+        IF Fast THEN JMP Quick; END_IF;
+        Again:
+        ResultN := ResultN + 1;
+        IF ResultN >= 5 THEN JMP Finish; END_IF;
+        Quick:
+        ResultN := ResultN + 1;
+        JMP Again;
+        Finish:
+        END_PROGRAM"""
+    for label, source in (("recursive-functions", recursion), ("var-in-out", references),
+                          ("cross-jumps", jumps)):
+        yield label, export_flow(source)["xml"].encode("utf-8")
+
+    # No vendor library is read. Only type/instance names and connections
+    # enter the XML. End the scope before yielding to the schema checker.
+    catalog = {"schema": SCHEMA, "instructions": [
+        {"name": "Demo.Scale", "kind": "function", "inputs": {"X": "INT"}, "result": "INT"},
+        {"name": "Demo.Gate", "kind": "functionBlock",
+         "inputs": {"Start": "BOOL"}, "outputs": {"Done": "BOOL"}},
+        {"name": "Demo.Record", "kind": "procedure", "inputs": {"Count": "INT"},
+         "inouts": {"Count": "INT"}},
+    ]}
+    external = """PROGRAM MAIN
+        VAR_INPUT SampleN : INT; Run : BOOL; END_VAR
+        VAR_OUTPUT ResultN : INT; Ready : BOOL; END_VAR
+        VAR Worker : Demo.Gate; END_VAR
+        ResultN := Demo.Scale(SampleN);
+        Worker(Start := Run, Done => Ready);
+        IF Ready THEN Demo.Record(Count := ResultN); END_IF;
+        END_PROGRAM"""
+    with vendor_scope(parse_vendor(json.dumps(catalog))):
+        xml = export_flow(external)["xml"]
+    yield "vendor-prototypes", xml.encode("utf-8")
 
 
 def _validate(tool, schema, label, data):

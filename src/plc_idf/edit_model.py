@@ -26,6 +26,7 @@ _DECLARATIONS = frozenset("""PROGRAM END_PROGRAM CONFIGURATION END_CONFIGURATION
     FUNCTION END_FUNCTION FUNCTION_BLOCK END_FUNCTION_BLOCK ACTION END_ACTION
     TRANSITION END_TRANSITION""".split())
 _BOUNDARIES = {*_CONTROLS, *_STOPS, "THEN", "OF", "TO", "BY", "DO", ":", "RETURN", "EXIT"}
+_BRANCHES = {"label", "goto"}
 
 
 def _check(condition, message):
@@ -143,6 +144,15 @@ class _Editor(_Controls):
                 self.island()
                 self.networks.append({"kind": "st", "target": "", "paths": []})
                 self.warnings.append(f"第 {self.line(self.position(start))} 行控制结构保留为 ST。")
+            elif self.peek() in ("JMP","GOTO") and self.words[self.at+1:self.at+2] != [":="]:
+                self.take()
+                target = self.take()
+                self.take(";")
+                self.networks.append({"kind":"goto", "target":target, "paths":self.paths(active)})
+            elif self.words[self.at+1:self.at+2] == [":"]:
+                target = self.take()
+                self.take(":")
+                self.networks.append({"kind":"label", "target":target, "paths":[]})
             elif self.peek() in jump_options and self.words[self.at + 1:self.at + 2] == [";"]:
                 self.networks.append({"kind": "jump", "target": self.take(),
                                       "paths": self.paths(active)})
@@ -158,7 +168,7 @@ class _Editor(_Controls):
             editable = n["kind"] != "st"
             effective = n["paths"] if editable else None
             if editable:
-                if n["kind"] not in ("block", "jump"):
+                if n["kind"] not in ("block", "jump", "goto", "label"):
                     rhs = self.span(start + 2, self.at - 1, original=True)
                     editable = self.writable(n["target"]) and not self._counter(n, n["target"])
                 if n["kind"] == "coil":
@@ -220,7 +230,7 @@ class _Editor(_Controls):
         if not (0 <= a < b < len(self.networks) and self.scopes[a] == self.scopes[b]):
             return False
         x, y = self.networks[a], self.networks[b]
-        return (x["editable"] and y["editable"] and "jump" not in (x["kind"], y["kind"])
+        return (x["editable"] and y["editable"] and not {"jump","label","goto"}.intersection((x["kind"],y["kind"]))
                 and not self.source[x["end"]:y["start"]].strip()
                 and not self.attached_comment(x) and not self.attached_comment(y))
 
@@ -230,7 +240,7 @@ class _Editor(_Controls):
         for i in reversed(range(len(self.networks))):
             n = self.networks[i]
             n["wrap_last"] = n["wrap_end"] = None
-            if not n["editable"] or len(n["controls"]) >= 16:
+            if not n["editable"] or len(n["controls"]) >= 16 or n["kind"] == "label":
                 continue
             try:
                 n["wrap_end"] = _tail_comment_end(self.source, n["end"])
@@ -265,6 +275,13 @@ class _Editor(_Controls):
         self.body = self.position(self.at)
         self.sequence()
         _require(self.peek() == ("END_PROGRAM" if programs else ""))
+        self.labels = {n["target"]:n["id"] for n in self.networks if n["kind"]=="label"}
+        if self.labels or any(n["kind"]=="goto" for n in self.networks):
+            from .plcopen_jumps import validate_jumps
+            validate_jumps(self.networks)
+            for n in self.networks:
+                if n["kind"]=="goto":
+                    n["destination"] = self.labels[n["target"]]
         self.mark_writes()
         self.wrap_limits()
         for i, n in enumerate(self.networks):
@@ -273,6 +290,7 @@ class _Editor(_Controls):
             n.update(can_up=self.adjacent(i - 1, i), can_down=self.adjacent(i, i + 1),
                      can_insert=n["editable"] and n["kind"] != "jump" and not re.search(r"//|\(\*", tail),
                      can_delete=n["editable"] and self.scope_sizes[self.scopes[i]] > 1
+                     and not (n["kind"]=="label" and any(x.get("destination")==i for x in self.networks))
                      and not self.attached_comment(n))
         # A dynamic subscript cannot be bound to one element from a later
         # scan-end index. Offer its actual array as a separate group instead.
@@ -299,7 +317,9 @@ class _Editor(_Controls):
                     if changed(c["variable"], start):
                         c["before_write"] = True
 
-        early_return = False
+        # A back-edge can revisit an earlier network. Scan-end samples alone
+        # cannot prove that an incoming path was energized on any visit.
+        early_return = any(n["kind"]=="goto" for n in self.networks)
         for n in self.networks:
             n["flow_unknown"] = early_return or any(c.get("uncertain") for c in n["controls"])
             if n["flow_unknown"]:
@@ -351,7 +371,7 @@ class _Editor(_Controls):
         _check(key in self.block_pins.get(block, {}), "未知的功能块引脚。")
         kind = self.block_pins[block][key]
         output = key in n["results"]
-        if output:
+        if output or key in n.get("inouts", {}):
             self.destination(n, value, kind)
         else:
             self.check_value(value, kind)
@@ -388,6 +408,11 @@ def _read(source):
     except (_Unsupported, LadderError, RecursionError):
         line = model.line(model.position(model.at))
         raise ValueError(f"第 {line} 行附近结构不完整、范围不明或图形超出容量，请检查 ST。") from None
+    if model.labels and all(n["kind"] != "st" for n in model.networks):
+        # Validate the full graph after each edit. A redirect can close the
+        # last exit of a loop even if the new edge alone is conditional.
+        from .plcopen_jumps import lower_jumps
+        lower_jumps(source)
     return model, result
 
 
@@ -485,7 +510,7 @@ def _contacts(model, n, edit, value):
 def _insert(model, item, value):
     tokens = _Model(value).words
     guarded = tokens[0] == "IF"
-    _check(tokens[-1] == ";" and tokens.count(";") == (2 if guarded else 1)
+    _check((len(tokens)==2 and tokens[-1]==":") or tokens[-1] == ";" and tokens.count(";") == (2 if guarded else 1)
            and (not guarded or (tokens[-2] == "END_IF" and tokens.count("THEN") == 1))
            and not set(tokens).intersection({"PROGRAM", "END_PROGRAM", "ELSE", "ELSIF", "END_VAR"}),
            "只能插入一条完整赋值、功能块调用、合法跳转或单分支 IF 语句。")
@@ -681,6 +706,25 @@ def _modify(model, n, edit, value):
     if op == "control":
         return model._control_edit(n, edit, value)
     _check(n["editable"], "此网络保留为只读 ST，请直接编辑源码。")
+    if op in ("rename_label", "redirect"):
+        label = value.upper()
+        _check(_IDENT.fullmatch(label) and label not in _RESERVED, "标签名无效。")
+        if op == "redirect":
+            _check(n["kind"]=="goto" and label in model.labels, "请选择已声明的跳转目标。")
+            targets = [n]
+        else:
+            _check(n["kind"]=="label" and (label not in model.labels or label==n["target"]),
+                   "标签名称重复或选择的不是标签。")
+            targets = [node for node in model.networks if node["kind"] in _BRANCHES and node["target"]==n["target"]]
+        # Only rewrite references in this POU. Never touch identically named
+        # variables, strings, comments, or labels in sibling definitions.
+        result = model.source
+        for item in reversed(targets):
+            tok = _Model(item["text"]).tokens[int(item["kind"]=="goto")]
+            result = result[:item["start"]+tok.start()] + value + result[item["start"]+tok.end():]
+        return result
+    if n["kind"] in _BRANCHES:
+        _check(op=="delete" or n["kind"]=="goto" and op=="guard", "请使用标签或跳转编辑操作。")
     if op == "jump":
         _check(n["kind"] == "jump" and value.upper() in n["jump_options"], "跳转类型无效，EXIT 只能用于循环。")
         return model.replace(n["start"], n["start"] + len(n["target"]), value)
@@ -733,7 +777,7 @@ def apply_edit(source: str, edit: dict) -> str:
     op, i = edit["op"], edit.get("network")
     value = edit.get("value", "")
     if op in ("replace", "series", "parallel", "pin", "target", "coil", "rhs", "guard", "insert",
-              "jump", "control"):
+              "jump", "control", "rename_label", "redirect"):
         _check(isinstance(value, str) and 0 < len(value.strip()) <= 2048,
                "请输入有效值，最长 2048 个字符。")
         value = value.strip()
@@ -769,6 +813,6 @@ def apply_edit(source: str, edit: dict) -> str:
         if added["kind"] == "block":
             for pin, arg in {**added["pins"], **added["outputs"]}.items():
                 new.pin(added, pin, arg)
-        elif added["kind"] != "jump":
+        elif added["kind"] not in ("jump", "goto", "label"):
             new.check_value(added["rhs"], new.assignable_type(added["target"]))
     return result
