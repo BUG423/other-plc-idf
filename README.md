@@ -33,7 +33,7 @@ flowchart LR
 
 | 能力 | 当前实现 |
 | --- | --- |
-| 统一命令 | `init`、`check`、`build`、`flash`、`run`、`stop`、`monitor`、`doctor` |
+| 统一命令 | `init`、`check`、`build`、`clean`、`flash`、`run`、`stop`、`monitor`、`doctor`、`verify`、`targets`、`toolchain`、`model`、`ladder` |
 | 独立应用 | 一个项目一个根目录，使用 `plcidf.json` 声明源码、任务和目标 |
 | 本地 ST 执行 | 固定版本 MatIEC 编译器，Linux / macOS 原生扫描运行时 |
 | 需求验收 | `verify` 编译并执行逐扫描输入与预期输出场景 |
@@ -92,6 +92,8 @@ plcidf -C /tmp/motor_demo verify --json
 
 修改 `/tmp/motor_demo/main.st` 后再次运行 `verify`。`scenarios.json` 描述需求场景，报告默认写入该工程的 `.plcidf/verification.json`。不要通过修改预期输出掩盖实现错误。
 
+`plcidf -C /tmp/motor_demo clean` 默认只列出会清理的本地构建快照，加 `--execute` 才删除；它不会动已部署的 release 和运行记录，也不会清理设备目标。
+
 `verify` 实际编译并运行本地 ST，用于验证逻辑；物理 I/O、设备启动和硬实时性能需要独立验收。[完整命令流程](docs/architecture.md#本地项目的构建与运行)说明了单独构建、部署、监控和停止的用法。
 
 ### 使用自己的设备项目
@@ -122,6 +124,7 @@ plcidf model inspect /path/to/model.slx --json
 ```bash
 python -m pip install -r requirements-ci.txt
 python -m pytest src/plc_idf/tests
+python -m pytest tools/tests
 
 # 真实 MatIEC 编译验收：先装好工具链，再跑同一批测试和检查脚本。
 plcidf toolchain --install --json
@@ -131,7 +134,7 @@ python tools/check_ai_workflow.py --toolchain-dir "$HOME/.cache/plcidf/matiec"
 python tools/check_distribution.py --toolchain-dir "$HOME/.cache/plcidf/matiec"
 ```
 
-依赖真实编译器的测试默认使用 `plcidf toolchain --install` 写入的 `~/.cache/plcidf/matiec`，`PLCIDF_OPEN_LINUX_TOOLCHAIN` 可指向别的已校验工具链；两处都找不到工具链时这些用例跳过，静态契约测试照常运行。CI 分别检查公共软件契约、真实本地编译运行，以及 sdist / wheel 在全新环境中的安装使用；不连接现场设备。
+依赖真实编译器的测试默认使用 `plcidf toolchain --install` 写入的 `~/.cache/plcidf/matiec`，`PLCIDF_OPEN_LINUX_TOOLCHAIN` 可指向别的已校验工具链；两处都找不到工具链时这些用例跳过，静态契约测试照常运行。CI 分别检查公共软件契约、真实本地编译运行，以及 sdist / wheel 在全新环境中的安装使用；不连接现场设备。CI 运行在 ubuntu 与 macos-14 上：WSL2 复用同一套 Linux 命令路径，没有单独的 CI 任务；Windows 原生运行和真机验收不在当前验证范围内。
 
 ## 📚 目录与文档
 

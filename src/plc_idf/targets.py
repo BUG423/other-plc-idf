@@ -45,7 +45,7 @@ _PROFILES = {
         # the concrete compiler (gcc on Linux, Apple clang on macOS) is recorded
         # in each build manifest so existing project manifests keep validating.
         "matiec-gcc", "plcidf-local-scan", "Linux or macOS", ("local-filesystem",),
-        ("new", "check", "build", "flash", "run", "stop", "monitor", "verify"),
+        ("new", "check", "build", "clean", "flash", "run", "stop", "monitor", "doctor", "verify"),
         ("Local runtime only; no physical I/O provider or remote device deployment",
          "Functional scan execution does not validate hard real-time deadlines",
          "Local executables (ELF on Linux, Mach-O on macOS) are not device firmware",

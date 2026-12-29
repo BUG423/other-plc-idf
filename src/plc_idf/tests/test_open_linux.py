@@ -15,7 +15,7 @@ import time
 import pytest
 
 from plc_idf.backends.open_linux import (OpenLinuxBackend, OpenLinuxError,
-    _prewarm_executable, _profile, _inside, _digest, _write_json)
+    _prewarm_executable, _profile, _inside, _digest, _write_json, BUILD_SCHEMA)
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "examples/open_linux/counter/main.st"
 
@@ -31,6 +31,47 @@ def test_constructor_and_install_are_readonly(backend, tmp_path):
     assert result["ok"] is False and result["status"] == "unavailable"
     assert not backend.state_dir.exists()
     assert not backend.toolchain_dir.exists()
+
+
+def test_clean_previews_and_removes_only_own_snapshots(backend, tmp_path):
+    root = tmp_path / "builds"
+    root.mkdir()
+    complete = root / "build-abcdefgh"
+    complete.mkdir()
+    (complete / "build.json").write_text(json.dumps({"schema": BUILD_SCHEMA}))
+    partial = root / "build-12345678"
+    (partial / "generated").mkdir(parents=True)
+    (partial / "source.st").write_text("PROGRAM MAIN\nEND_PROGRAM\n")
+    unrelated = root / "build-notours"
+    unrelated.mkdir()
+    (unrelated / "note.txt").write_text("keep")
+    lookalike = root / "build-abcd1234"
+    lookalike.mkdir()
+    (lookalike / "notes.txt").write_text("keep")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = root / "build-symlink0"
+    link.symlink_to(outside, target_is_directory=True)
+
+    preview = backend.clean(root)
+    assert preview["status"] == "preview" and preview["executed"] is False
+    assert preview["candidates"] == ["build-12345678", "build-abcdefgh"]
+    assert preview["skipped"] == ["build-abcd1234", "build-notours", "build-symlink0"]
+    assert complete.exists() and partial.exists()
+
+    removed = backend.clean(root, execute=True)
+    assert removed["status"] == "cleaned" and removed["executed"] is True
+    assert sorted(removed["removed"]) == ["build-12345678", "build-abcdefgh"]
+    assert not complete.exists() and not partial.exists()
+    assert unrelated.exists() and lookalike.exists() and link.exists()
+    assert outside.exists()
+
+
+def test_clean_missing_directory_is_readonly(backend, tmp_path):
+    missing = tmp_path / "missing"
+    result = backend.clean(missing)
+    assert result["status"] == "preview" and result["candidates"] == []
+    assert not missing.exists()
 
 
 def test_complete_example_is_supported():
@@ -125,6 +166,17 @@ def test_real_st_runs_then_completes(real_backend, built):
     assert all(row["program_hash"] == built["program_hash"] for row in samples)
     assert current["quality"]["execution"] == "actual-matiec-generated-code"
     assert current["bundle_integrity"] == "verified"
+
+
+def test_real_clean_removes_completed_snapshot(real_backend, built):
+    root = Path(built["build_dir"]).parent
+    preview = real_backend.clean(root)
+    assert Path(built["build_dir"]).name in preview["candidates"]
+    removed = real_backend.clean(root, execute=True)
+    assert removed["removed"] == [Path(built["build_dir"]).name]
+    assert not Path(built["build_dir"]).exists()
+    with pytest.raises(OpenLinuxError):
+        real_backend.deploy(built["manifest_path"])
 
 
 def test_real_syntax_error_fails_in_upstream_compiler(real_backend, tmp_path):

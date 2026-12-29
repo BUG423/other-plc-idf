@@ -42,6 +42,7 @@ SIGNALS_PROFILE = "open-linux-signals-v1"
 BUILD_SCHEMA = "plcidf.open-linux.build.v1"
 RELEASE_SCHEMA = "plcidf.open-linux.release.v1"
 RUN_SCHEMA = "plcidf.open-linux.run.v1"
+BUILD_SNAPSHOT = re.compile(r"build-[a-z0-9_]{8}\Z")
 SUPPORTED_PLATFORMS = ("Linux", "Darwin")
 MACHO_MAGICS = (b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
                 b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
@@ -94,6 +95,31 @@ def _read_json(path):
     if not isinstance(value, dict):
         raise OpenLinuxError("manifest must be a JSON object")
     return value
+
+
+def _build_snapshot(entry):
+    """Recognize one direct build output created by ``OpenLinuxBackend.build``.
+
+    Snapshots are ``mkdtemp`` directories named ``build-<8 characters>``. A
+    completed build has ``build.json`` with the open-linux build schema; a
+    failed build still has the copied ``source.st`` and ``generated/`` because
+    both are written before the compiler runs. Other entries, including
+    symlinks, are not snapshots and must be preserved.
+    """
+    if BUILD_SNAPSHOT.fullmatch(entry.name) is None or entry.is_symlink() or not entry.is_dir():
+        return False
+    manifest_path = entry / "build.json"
+    if not manifest_path.is_symlink():
+        try:
+            manifest = _read_json(manifest_path)
+        except OpenLinuxError:
+            manifest = None
+        if isinstance(manifest, dict) and manifest.get("schema") == BUILD_SCHEMA:
+            return True
+    source = entry / "source.st"
+    generated = entry / "generated"
+    return (not source.is_symlink() and source.is_file()
+            and not generated.is_symlink() and generated.is_dir())
 
 
 def _inside(root, relative):
@@ -709,6 +735,46 @@ class OpenLinuxBackend:
                 "build_hash": manifest["build_hash"], "program_hash": program_hash,
                 "source_sha256": source_hash, "binary_sha256": _sha(root / "plc_runtime"),
                 "build_dir": str(root), "diagnostics": diagnostics, "cycle_ms": cycle_ms}
+
+    def clean(self, build_dir, execute=False):
+        """Preview or remove local build snapshots under one build directory.
+
+        Only direct children recognized by ``_build_snapshot`` are candidates:
+        the name pattern plus either a build-schema ``build.json`` or the
+        partial-build shape. Preview performs no deletion and creates nothing.
+        With ``execute=True`` only those candidates are removed; user files,
+        symlinks, deployed releases and runtime state are left alone. A
+        build-pointer file that references a removed snapshot becomes stale
+        and must be rebuilt. Concurrent builds in the same directory are not
+        coordinated, so do not clean while a build is running.
+        """
+        if type(execute) is not bool:
+            raise ValueError("execute must be a bool")
+        root = Path(build_dir).expanduser().resolve()
+        result = {"ok": True, "status": "preview", "executed": False,
+                  "build_dir": str(root), "candidates": [], "removed": [],
+                  "skipped": [], "device_access": False}
+        if not root.exists():
+            return result
+        if not root.is_dir():
+            raise OpenLinuxError("build path must be a directory")
+        candidates, skipped = [], []
+        for entry in sorted(root.iterdir(), key=lambda path: path.name):
+            (candidates if _build_snapshot(entry) else skipped).append(entry)
+        result["candidates"] = [path.name for path in candidates]
+        result["skipped"] = [path.name for path in skipped]
+        if not execute:
+            return result
+        for entry in candidates:
+            # Re-check immediately before deletion: the entry may have been
+            # replaced between listing and removal.
+            if not _build_snapshot(entry):
+                result["skipped"].append(entry.name)
+                continue
+            shutil.rmtree(entry)
+            result["removed"].append(entry.name)
+        result.update(status="cleaned", executed=True)
+        return result
 
     def _verify(self, manifest_path):
         path = Path(manifest_path).expanduser().absolute()

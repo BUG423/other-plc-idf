@@ -90,6 +90,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--report")
     p.add_argument("--timeout", type=float, default=5)
     p.set_defaults(handler=_cmd_verify)
+    p = commands.add_parser("clean", help="Preview or remove local open-linux build snapshots")
+    common(p, local=True, project=True)
+    p.add_argument("--build-dir", metavar="DIR")
+    p.add_argument("--execute", action="store_true", help="Delete instead of preview")
+    p.set_defaults(handler=_cmd_clean)
     from .model_cli import configure_parser
     p = commands.add_parser("model", help="Inspect an explicit SLX ZIP without MATLAB")
     configure_parser(p)
@@ -279,6 +284,19 @@ def _cmd_verify(args, cfg=None):
     return _emit(args, verify_project(path, _open_backend(args), scenarios_path=args.scenarios,
                  build_dir=args.build_dir, report_path=args.report or root / ".plcidf" / "verification.json",
                  timeout_s=args.timeout), target="open-linux")
+
+
+def _cmd_clean(args, cfg=None):
+    root, manifest, target = _selected_project(args)
+    if manifest is None:
+        raise ValueError("clean requires a local open-linux application with plcidf.json")
+    if manifest.get("schema_version") != 2:
+        raise ValueError("clean is only implemented for local open-linux projects; "
+                         "device targets own their build cleanup")
+    source = root / manifest["source"]
+    build = Path(args.build_dir).expanduser().resolve() if args.build_dir else root / "build"
+    BuildRequestV2(source=source, build_dir=build, profile_id="open-linux").validate()
+    return _emit(args, _open_backend(args).clean(build, execute=args.execute), target=target)
 
 
 def _cmd_model(args, cfg=None):

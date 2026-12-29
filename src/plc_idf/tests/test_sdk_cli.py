@@ -6,6 +6,7 @@ import pytest
 
 from plc_idf import cli
 from plc_idf.config import find_project_root
+from plc_idf.open_project import create_open_project
 from plc_idf.project_adapter import load_project, perform
 
 
@@ -41,6 +42,36 @@ def test_public_targets_have_no_site_defaults(capsys):
     report = invoke(capsys, ["targets", "--json"])
     assert [p["id"] for p in report["profiles"]] == ["open-linux", "project-adapter"]
     assert report["hardware_checked"] is False
+
+
+def test_open_linux_capabilities_include_readonly_doctor(tmp_path, capsys):
+    # doctor is implemented for open-linux by the CLI and documented in the
+    # README; the capability list must not hide it from tooling.
+    profiles = {p["id"]: p for p in invoke(capsys, ["targets", "--json"])["profiles"]}
+    assert "doctor" in profiles["open-linux"]["operations"]
+    assert "clean" in profiles["open-linux"]["operations"]
+    report = invoke(capsys, ["doctor", "--target", "open-linux", "--toolchain-dir",
+                             str(tmp_path / "missing-toolchain"), "--json"], 1)
+    assert report["status"] == "unavailable"
+    assert not (tmp_path / "missing-toolchain").exists()
+
+
+def test_clean_requires_local_project_and_previews_build_snapshots(tmp_path, capsys, application):
+    device = invoke(capsys, ["-C", str(application), "clean", "--json"], 2)
+    assert device["ok"] is False
+    assert "device targets own their build cleanup" in device["diagnostics"][0]["message"]
+
+    root = tmp_path / "local_application"
+    create_open_project(root)
+    snapshot = root / "build" / "build-abcdefgh"
+    (snapshot / "generated").mkdir(parents=True)
+    (snapshot / "source.st").write_text("PROGRAM MAIN\nEND_PROGRAM\n")
+    preview = invoke(capsys, ["-C", str(root), "clean", "--json"])
+    assert preview["status"] == "preview" and preview["candidates"] == ["build-abcdefgh"]
+    assert snapshot.exists()
+    result = invoke(capsys, ["-C", str(root), "clean", "--execute", "--json"])
+    assert result["status"] == "cleaned" and result["removed"] == ["build-abcdefgh"]
+    assert not snapshot.exists()
 
 
 def test_project_preview_never_imports_adapter_or_creates_build(application, capsys):
