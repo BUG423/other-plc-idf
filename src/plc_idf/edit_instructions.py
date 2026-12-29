@@ -17,7 +17,8 @@ from .ladder import Expr, LadderError
 from .ld_functions import FUNCTION_NAMES, function_pins
 from .open_contract import _RESERVED, structural_st_text
 from .watch_expression import _Term, _check_type
-from .watch_logic import _IDENT, _Model, _REFERENCE, _SECTIONS, _Unsupported, _require
+from .watch_logic import (_ALWAYS, _IDENT, _Model, _REFERENCE, _SECTIONS, _Unsupported,
+                          _independent_writes, _require)
 
 
 INSTRUCTION_OPS = frozenset({"port", "instruction_name", "instruction_target", "instruction_rhs"})
@@ -418,17 +419,22 @@ class _DeclaredCalls:
 
 
 class _Input(_DeclaredCalls, _Model):
-    """Expression-only parser for an existing program's type environment."""
+    """Typed expression and call parser for an existing program's declarations."""
+
+
+def _input_parser(model, text):
+    parser = _Input(text)
+    parser.inherit_types(model)
+    parser.functions = model.functions if isinstance(model, TypedEditor) else _functions(model)
+    parser.function_result = getattr(model, "function_result", None)
+    parser.writable = model.writable
+    return parser
 
 
 def _validate_input(model, value, expected):
     _check(type(value) is str and 0 < len(value) <= 2048 and value == structural_st_text(value)
            and not re.search(r"[{};\x00]|\*\)", value), "需要单个无注释、无指令的表达式。")
-    parser = _Input(value)
-    parser.inherit_types(model)
-    parser.functions = model.functions if isinstance(model, TypedEditor) else _functions(model)
-    parser.function_result = getattr(model, "function_result", None)
-    parser.writable = model.writable
+    parser = _input_parser(model, value)
     _check(not ((_RESERVED | _DECLARATIONS).intersection(parser.words)
                 - {"TRUE", "FALSE", "NOT", *_OPERATORS}), "实参不能包含声明或控制关键字。")
     try:
@@ -438,6 +444,38 @@ def _validate_input(model, value, expected):
         return parser
     except (_Unsupported, RecursionError) as exc:
         raise ValueError(str(exc) or "实参不是完整的表达式，或函数签名无法确认。") from None
+
+
+def _validate_instruction(model, row):
+    """Recheck the complete declared call when ordinary projection fell back.
+
+    A nested declared function can cause a valid FB or procedure statement
+    to be displayed as an instruction. Validating the edited argument alone
+    would miss writes through another argument of the enclosing call.
+    """
+    if row["kind"] != "instruction":
+        return
+    body = [call for call in row["calls"] if call["role"] in ("rhs", "statement")]
+    parser = _input_parser(model, row["text"])
+    parser.controls = row["controls"]
+    names = [_Model(call["name"]).words[0] for call in body]
+    for name, call in zip(names, body):
+        if name in parser.functions or name in model.block_pins or model.types.get(name) in model.block_pins:
+            _check(call["kind"] != "unknown", "调用参数与已声明的引脚不匹配。")
+    if not row["rhs"]:
+        if body[0]["kind"] == "unknown":
+            return
+        _check(body[0]["kind"] == "block", "函数调用需要接收返回值。")
+        try:
+            parser.call(parser.take(), _ALWAYS)
+            parser.take(";")
+            _require(not parser.peek())
+        except (_Unsupported, RecursionError):
+            raise ValueError("功能块或过程的参数无效，请检查引脚类型和读写目标。") from None
+    elif all(call["kind"] != "unknown" for call in body):
+        target = row["target"]
+        model.destination(row, target, model.assignable_type(target))
+        _validate_input(model, structural_st_text(row["rhs"]), model.assignable_type(target))
 
 
 class TypedEditor(_DeclaredCalls, _Editor):
@@ -553,14 +591,23 @@ def apply_instruction(model, graph, edit):
                    "调用名无效或此处不能改名。")
             a, b = call["start"], call["start"] + len(call["name"])
             name = _Model(value).words[0]
-            if name in model.types:
+            functions = _functions(model)
+            previous = _Model(call["name"]).words[0]
+            if name in model.types and name != getattr(model, "function_result", None):
                 _check(call["role"] == "statement" and call["parent"] is None
                        and model.types[name] in model.block_pins, "调用名与变量名称冲突。")
                 validate_call = "block"
-            elif name in FUNCTION_NAMES or name in model.user_functions:
+            elif name in model.block_pins:
+                _check(name in model.procedures and call["role"] == "statement"
+                       and call["parent"] is None, "过程只能作为独立语句，功能块须使用实例名。")
+                validate_call = "block"
+            elif name in FUNCTION_NAMES or name in model.user_functions or name in functions:
                 _check(call["role"] == "rhs" or call["parent"] is not None,
                        "函数需要用在表达式中。")
                 validate_call = "expression"
+            else:
+                _check(previous not in functions and previous not in model.block_pins,
+                       "请先声明目标指令的引脚和类型。")
         else:
             _check(op == "port", "未知的调用编辑操作。")
             port = _index(edit.get("port"), call["ports"], "端口")
@@ -579,7 +626,7 @@ def apply_instruction(model, graph, edit):
     if validate_call == "expression":
         expression = result[a:call["end"] + len(value) - (b - a)]
         expected = model.assignable_type(row["target"]) if row["rhs"] == model.source[a:call["end"]] else None
-        _validate_input(model, expression, expected)
+        _validate_input(model, structural_st_text(expression), expected)
     checked, after = _read(result)
     if hasattr(model, "unit_functions"):
         checked.unit_functions = model.unit_functions
@@ -594,14 +641,24 @@ def apply_instruction(model, graph, edit):
                        for p, q in zip(left["fields"], right["fields"])),
                    "修改后无法验证原有控制条件。")
     changed = fresh[index]
+    _validate_instruction(model, changed)
+    if op == "instruction_name" and call["kind"] == "function":
+        # A plain argument may also happen to be writable. A name-only
+        # edit must not silently turn that read into a reference write.
+        renamed = next((c for c in changed.get("calls", []) if c["start"] == a), None)
+        _check(renamed and [p["direction"] == "inout" for p in call["ports"]]
+               == [p["direction"] == "inout" for p in renamed["ports"]],
+               "改名会改变 VAR_IN_OUT 参数的读写方向，请在 ST 中明确修改调用。")
     for known in changed.get("calls", []):
         mutable = [pin for pin in known["ports"] if pin["direction"] == "inout"]
         if mutable and known["kind"] == "function":
             _check(known["parent"] is None and changed.get("rhs") == result[known["start"]:known["end"]],
                    "带 VAR_IN_OUT 的函数须独立赋值。")
-            _check(all(_Model(port["value"]).words != [changed["target"]] for port in mutable),
-                   "函数结果不能覆盖 VAR_IN_OUT 参数。")
-            _validate_input(model, changed["rhs"], model.assignable_type(changed["target"]))
+            _validate_input(model, structural_st_text(changed["rhs"]), model.assignable_type(changed["target"]))
+            bindings = [_Model(port["value"]).words[0] for port in mutable]
+            _check(_independent_writes((changed["target"], *bindings))
+                   and not any(model._counter(changed, item) for item in bindings),
+                   "函数结果和 VAR_IN_OUT 须分别绑定独立目标，不能改写循环计数器。")
     if validate_call == "block":
         _check(changed["kind"] == "block", "改名后功能块签名与现有实参不匹配。")
     preserved_body = row["kind"] == changed["kind"] == "st" and row["text"] == changed["text"]

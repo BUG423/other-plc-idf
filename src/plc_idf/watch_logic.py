@@ -63,6 +63,53 @@ def _word(token):
     return word
 
 
+def _independent_writes(names):
+    """Check normalized destinations of one call, without evaluating subscripts.
+
+    A copy-out to A[I] can overlap a reference to A[0]. Even if the two
+    locations differ, writing I in that call could change which A element
+    receives the result. Keep disjoint paths and stable indices usable.
+    """
+    if len(names) != len(set(names)):
+        return False
+    if len(names) < 2 or not any(_Model.is_dynamic(name) for name in names):
+        return True
+
+    def address(name, dependencies):
+        root = _IDENT.match(name)
+        _require(root)
+        parts = [root[0]]
+        for part in _COMPONENT.finditer(name, root.end()):
+            if part[1]:
+                parts.append(part[1])
+                continue
+            indices = part[2][1:-1]
+            # A computed coordinate may select any legal element. Track
+            # its reads separately, including nested array subscripts.
+            coordinate, depth = [], 0
+            for token in _EXPANDED.finditer(indices + ","):
+                item = _word(token)
+                depth += (item == "(") - (item == ")")
+                if item == "," and not depth:
+                    raw = "".join(coordinate)
+                    parts.append(int(raw) if len(raw) <= 24 and re.fullmatch(_INDEX, raw) else None)
+                    coordinate = []
+                else:
+                    coordinate.append(item)
+                    if _IDENT.match(item):
+                        dependencies.append(address(item, dependencies))
+        return parts
+
+    def overlaps(left, right):
+        return len(left) == len(right) and all(a is None or b is None or a == b
+                                               for a, b in zip(left, right))
+
+    reads = [[] for _ in names]
+    slots = [address(name, deps) for name, deps in zip(names, reads)]
+    return not any(i != j and (overlaps(slot, other) or any(overlaps(r, other) for r in reads[i]))
+                   for i, slot in enumerate(slots) for j, other in enumerate(slots))
+
+
 class _Model(_Expressions):
     def __init__(self, source, *, dynamic=True):
         self.source = source
@@ -458,7 +505,9 @@ class _Model(_Expressions):
             start = self.at
             if pin in results:
                 outputs[pin] = self.take()
-                _require(self.kind(outputs[pin]) == fields[pin])
+                _require(self.assignable_type(outputs[pin]) == fields[pin]
+                         and not any(r.get("counter") == outputs[pin] for r in getattr(self, "controls", ())))
+                _require(not hasattr(self, "writable") or self.writable(outputs[pin]))
                 observed[pin] = outputs[pin]
             elif pin in refs:
                 # An IN_OUT is one writable variable shared with the caller,
@@ -481,7 +530,7 @@ class _Model(_Expressions):
                 self.take(",")
                 _require(self.peek() != ")")
         self.take(")")
-        _require(bound.keys()==refs and not set(bound.values()).intersection(outputs.values()))
+        _require(bound.keys() == refs and _independent_writes((*bound.values(), *outputs.values())))
         if procedure:
             _require(set(pins)==set(inputs))
         self.budget -= len(fields)

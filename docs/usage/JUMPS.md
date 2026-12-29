@@ -61,7 +61,15 @@ plcidf ladder export main.st --plcopen --vendor plcopen-vendor.json --output-dir
 plcidf ladder import exchange/program.ld.xml --vendor plcopen-vendor.json --output restored.st --json
 ```
 
-`vendor_catalog_sha256` 是规范化函数名、引脚、顺序和类型等签名的摘要，可用于核对两次转换的声明是否一致。程序实现不在签名表中，`vendor_execution_verified` 保持 `false`。`--portable` 只改写跳转，不提供外部库实现。含 `--vendor` 的导入限 `--output`，不能同时创建本机项目。原生结构化 `.ld.json` 采用原文还原，不接受这两个 XML 转换选项。
+`vendor_catalog_sha256` 是规范化函数名、引脚、顺序和类型等签名的摘要，可用于核对两次转换的声明是否一致。程序实现不在签名表中，`vendor_execution_verified` 保持 `false`。`--portable` 可转换受支持的控制流，不提供外部库实现。含 `--vendor` 的导入限 `--output`，不能同时创建本机项目。原生结构化 `.ld.json` 采用原文还原，不接受这两个 XML 转换选项。
+
+## 在其他工具中重新连接跳转
+
+再次导入时，XML 里的每个 `jump` 都必须指向同一程序体内真正声明的 `label`。例如，线圈的置位逻辑可能产生内部标签 `STORE6`。如果原图未定义同名目标，外部跳转不能借用它。若图中已声明 `STORE6`，内部标签会自动避开该名称。
+
+导入器尝试把跳转折回分支和循环，并将候选程序重新展开，逐项核对目标、条件、调用和写入顺序。若候选丢失了标号或改变了控制边，导入器会保留显式跳转并重新校验。仅把循环标签改为 `FORHEAD1`，不会将 `WHILE LE(I, 3, 2)` 错折为 `FOR I := 1 TO 3`。三个操作数的比较需要同时满足 `I <= 3` 和 `3 <= 2`，后一个条件为假。
+
+同一入口可以有多个连续标签。检查 `FOR` 初始化是否被跳过时，这些标签视为同一个入口。若跳转从循环外直接进入该入口，跳过计数器赋初值，导入会拒绝这条路径。
 
 ## 检查边界
 
@@ -73,7 +81,7 @@ plcidf ladder import exchange/program.ld.xml --vendor plcopen-vendor.json --outp
 ## 复验
 
 ```bash
-python -m pytest src/plc_idf/tests/test_plcopen_jumps.py src/plc_idf/tests/test_plcopen_flow.py
+python -m pytest src/plc_idf/tests/test_plcopen_jumps.py src/plc_idf/tests/test_plcopen_flow.py src/plc_idf/tests/test_plcopen_control_edges.py
 ```
 
 静态测试覆盖目标绑定、非法环路、XML 节点顺序变化和往返稳定性。安装固定版本 MatIEC 后，测试还会编译转换后的普通 ST，并用连续扫描核对多回边、跨两层循环退出、跳过边沿检测和提前返回。

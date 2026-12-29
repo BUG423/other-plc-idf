@@ -1,4 +1,4 @@
-"""Optional, local translation of scalar tail calls into ordinary IEC loops.
+"""Optional, local translation of scalar recursion into ordinary IEC loops.
 
 This module accepts an already supported PLCopen exchange program. It checks
 every branch independently, does not inline arbitrary calls, never runs ST
@@ -9,10 +9,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
+import re
 
-from .backends.watch import WATCH_TYPES
+from .backends.watch import WATCH_TYPES, _WATCH_INT
 from .ladder import LadderError
 from .ladder_import import _require
+from .open_contract import INTEGER_RANGES
 from .watch_logic import _Model
 
 
@@ -73,7 +75,7 @@ def _header(parser, start, end):
         _require(not set(parser.words[pos:parser.at]) & {":=", "RETAIN", "NON_RETAIN", "CONSTANT"},
                  "portable recursion does not support input initializers or storage modifiers")
         inputs.update(pins)
-    _require(inputs and parser.peek() == "IF", "tail recursion requires VAR_INPUT and a complete IF tree")
+    _require(inputs and parser.peek() == "IF", "portable recursion requires VAR_INPUT and a complete IF tree")
     return _Function(name, result, inputs, parser.at, end)
 
 
@@ -115,12 +117,13 @@ class _Body:
             start = p.at
             while p.peek() != ";":
                 p.take()
-            words = p.words[start:p.at]
+            words = _strip(p.words[start:p.at])
             p.take(";")
             if p.peek() == "RETURN":
                 p.take()
                 p.take(";")
-            if len(words) >= 4 and words[0] in self.group and words[1] == "(" and words[-1] == ")":
+            if (len(words) >= 4 and words[0] in self.group and words[1] == "("
+                    and _close(words, 1) == len(words)-1):
                 return self.transfer(words[0], words[2:-1], indent)
             return [f"{indent}{self.dest} := {self.expression(words)};", indent + "EXIT;"]
         lines = []
@@ -201,23 +204,143 @@ def _rewrite(parser, group, entry, prefix):
     return "\n".join(lines) + "\n"
 
 
-def portable_recursion(source: str) -> str:
-    """Return an optional nonrecursive ST copy, or unchanged nonrecursive text.
+_INTEGER = INTEGER_RANGES | {k: _WATCH_INT[k] for k in ("SINT", "USINT")}
+_REVERSE = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
+_INVERSE = {"<": ">=", "<=": ">", ">": "<=", ">=": "<"}
 
-    The input is a complete Unicode ST draft. Only total IF/ELSIF/ELSE trees
-    of elementary expressions and direct result tail calls are translated.
+
+def _close(words, left):
+    """Find the matching parenthesis of a previously checked expression."""
+    depth = 0
+    for pos in range(left, len(words)):
+        depth += int(words[pos] == "(") - int(words[pos] == ")")
+        if not depth:
+            return pos
+    raise LadderError("unbalanced recursive expression")
+
+
+def _strip(words):
+    while words and words[0] == "(" and _close(words, 0) == len(words)-1:
+        words = words[1:-1]
+    return words
+
+
+def _integer(words, kind):
+    tokens = _strip(words)
+    sign = 1
+    if tokens and tokens[0] in ("+", "-"):
+        sign = -1 if tokens[0] == "-" else 1
+        tokens = tokens[1:]
+    _require(len(tokens) == 1, "recurrence requires a literal integer bound and step")
+    raw = tokens[0].removeprefix(kind + "#")
+    _require(re.fullmatch(r"[+-]?[0-9]+(?:_[0-9]+)*", raw) and len(raw) <= 30,
+             "recurrence requires a decimal integer bound and step")
+    value = sign * int(raw)
+    lo, hi = _INTEGER[kind]
+    _require(lo <= value <= hi, "recurrence bound or step outside its IEC type")
+    return value
+
+
+def _recurrence(parser, entry, prefix):
+    """Detect one reversible self-call in an integer IF/ELSE recurrence.
+
+    A monotone step terminating before wraparound has a unique predecessor.
+    Reconstructing those predecessors avoids a stack and any depth cutoff.
+    Return None for other shapes so only the strict tail parser can accept them.
+    """
+    w = parser.words[entry.start:entry.end]
+    if (len(entry.inputs) != 1 or entry.result not in _INTEGER or
+            any(w.count(k) != 1 for k in ("IF", "THEN", "ELSE", "END_IF"))
+            or w[-2:] != ["END_IF", ";"]):
+        return None
+    arg, kind = next(iter(entry.inputs.items()))
+    if kind not in _INTEGER:
+        return None
+    then, otherwise = w.index("THEN"), w.index("ELSE")
+    condition = _strip(w[1:then])
+    branches = []
+    for arm in (w[then+1:otherwise], w[otherwise+1:-2]):
+        if arm[-2:] == ["RETURN", ";"]:
+            arm = arm[:-2]
+        if arm[:2] != [entry.name, ":="] or arm[-1:] != [";"] or arm.count(";") != 1:
+            return None
+        branches.append(_strip(arm[2:-1]))
+    if sum(expr.count(entry.name) for expr in branches) != 1:
+        return None
+    first = entry.name in branches[0]
+    recursive, base = branches if first else branches[::-1]
+    start = recursive.index(entry.name)
+    if recursive[start+1:start+2] != ["("]:
+        return None
+    end = _close(recursive, start+1)
+    if start == 0 and end == len(recursive)-1:
+        return None
+
+    comparisons = [i for i, word in enumerate(condition) if word in _REVERSE]
+    _require(len(comparisons) == 1, "recurrence requires one ordered integer boundary")
+    pos = comparisons[0]
+    left, op, right = _strip(condition[:pos]), condition[pos], _strip(condition[pos+1:])
+    if right == [arg]:
+        left, op, right = right, _REVERSE[op], left
+    _require(left == [arg], "recurrence boundary must compare the input with an integer")
+    bound = _integer(right, kind)
+    # Express the condition in the direction that enters the recursive arm.
+    op = op if first else _INVERSE[op]
+    actual = recursive[start+2:end]
+    if actual[:2] == [arg, ":="]:
+        actual = actual[2:]
+    actual = _strip(actual)
+    down = op in (">", ">=")
+    forward, backward = ("-", "+") if down else ("+", "-")
+    _require(actual[:2] == [arg, forward], "recurrence must step toward its base case")
+    step = _integer(actual[2:], kind)
+    _require(step > 0, "recurrence requires a positive integer step")
+    # Only the last step can pass the stopping boundary. Even for a strict
+    # comparison and a non-unit stride, it must stay inside the argument type.
+    lo, hi = _INTEGER[kind]
+    if down:
+        _require(bound + int(op == ">") - step >= lo, "recurrence step could underflow")
+    else:
+        _require(bound - int(op == "<") + step <= hi, "recurrence step could overflow")
+
+    cursor, value = prefix + "Cursor", prefix + "Value"
+
+    def render(words):
+        # The common LD type checker validated the expression. Retain each
+        # operator and parenthesis. Never reassociate a chain of calculations.
+        _require(all(x in (arg, value, "(", ")", "+", "-", "*") or
+                     re.fullmatch(r"(?:[A-Z]+#)?[+-]?[0-9]+(?:_[0-9]+)*", x) for x in words),
+                 "recurrence uses unsupported operations outside the recursive call")
+        return " ".join(cursor if x == arg else x for x in words)
+
+    combine = render([*recursive[:start], value, *recursive[end+1:]])
+    lines = ["VAR", f"    {cursor} : {kind};", f"    {value} : {entry.result};", "END_VAR",
+             f"{cursor} := {arg};",
+             f"WHILE {cursor} {op} {bound} DO", f"    {cursor} := {cursor} {forward} {step};",
+             "END_WHILE;", f"{value} := {render(base)};",
+             f"WHILE {cursor} <> {arg} DO", f"    {cursor} := {cursor} {backward} {step};",
+             f"    {value} := {combine};", "END_WHILE;", f"{entry.name} := {value};"]
+    return "\n".join(lines) + "\n"
+
+
+def portable_recursion_info(source: str) -> tuple[str, dict]:
+    """Return ST plus booleans tail_calls_translated and recurrences_translated.
+
+    The input is a complete Unicode ST draft. Accept total IF/ELSIF/ELSE
+    trees of direct tail calls, or single reversible integer recurrences.
     Unsupported recursive shapes raise ValueError. No source, XML, files or
     runtime state are changed. Termination and scan time remain unproved.
     """
     from .plcopen_ld import export_flow
 
+    flags = {"tail_calls_translated": False, "recurrences_translated": False}
     _require(isinstance(source, str), "expected ST text")
     if "FUNCTION" not in source.upper():
-        return source
+        return source, flags
     parser = _Model(source, dynamic=False)
     spans, groups = _groups(parser.words)
     if not groups:
-        return source
+        return source, flags
     original = export_flow(source)
     _require({n for g in groups for n in g} == set(original["model"].get("recursive_functions", [])),
              "inconsistent recursive call graph")
@@ -232,13 +355,27 @@ def portable_recursion(source: str) -> str:
             for entry in group.values():
                 start = parser.tokens[entry.start].start()
                 end = parser.tokens[entry.end].start()
-                text = _rewrite(parser, group, entry, prefix)
+                text = _recurrence(parser, entry, prefix) if len(group) == 1 else None
+                if text is None:
+                    text = _rewrite(parser, group, entry, prefix)
+                    flags["tail_calls_translated"] = True
+                else:
+                    flags["recurrences_translated"] = True
                 edits.append((start, end, text))
                 _require(sum(len(edit[2]) for edit in edits) <= 128 * 1024, "portable ST exceeds editor size")
     except (ValueError, IndexError, RecursionError) as error:
-        raise LadderError(str(error) or "unsupported tail-recursive function") from None
+        raise LadderError(str(error) or "unsupported recursive function") from None
     for start, end, replacement in sorted(edits, reverse=True):
         source = source[:start] + replacement + source[end:]
     checked = export_flow(source)
     _require(not checked["model"].get("recursive_functions"), "portable ST still contains recursion")
-    return source
+    return source, flags
+
+
+def portable_recursion(source: str) -> str:
+    """Return a nonrecursive ST copy, preserving nonrecursive text unchanged.
+
+    Accepts the same programs as portable_recursion_info. Raises ValueError
+    for unsupported recursion. Does not read files, write or execute code.
+    """
+    return portable_recursion_info(source)[0]

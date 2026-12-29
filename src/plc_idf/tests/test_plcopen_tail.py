@@ -76,9 +76,9 @@ def test_matiec_executes_translated_finite_inputs(source, real_toolchain, tmp_pa
 
 
 @pytest.mark.parametrize("source", [
-    SELF,
-    SELF.replace("1 + Down(N - 1)", "Down(N - 1) + 1"),
-    SELF.replace("1 + Down(N - 1)", "Down(N - 1) * (2)"),
+    SELF.replace("1 + Down(N - 1)", "Down(N - 1) + Down(N - 2)"),
+    SELF.replace("1 + Down(N - 1)", "Down(N - 1) + Down(N - 1)"),
+    SELF.replace("1 + Down(N - 1)", "Down(N - 1) * Down(N - 3)"),
     SELF.replace("1 + Down(N - 1)", "Down(Down(N - 1))"),
     SUM.replace("Running + Count", "Accumulate(Count - 1, Running)"),
     SUM.replace("VAR_INPUT", "VAR_IN_OUT"),
@@ -111,3 +111,10 @@ def test_named_arguments_and_different_formal_names_use_callee_order():
         "IF N <=", "IF Value <=").replace("AnyEven(N - 1)", "AnyEven(Value - 1)")
     result = portable_recursion(changed)
     assert "LDTail0Arg0 := VALUE;" in result
+
+
+def test_grouping_does_not_hide_a_tail_call_or_transform_a_pending_computation():
+    body = "Accumulate(Count - 1, Running + Count)"
+    assert portable_recursion(SUM.replace(body, f"(({body}))")) == portable_recursion(SUM)
+    with pytest.raises(ValueError):
+        portable_recursion(SUM.replace(body, body + " + (1)"))

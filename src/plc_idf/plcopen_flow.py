@@ -129,6 +129,29 @@ class Step:
     outputs: tuple = ()
 
 
+def same_flow(before, after):
+    """Compare two checked ordered LD programs without executing either.
+
+    Matching every action, transfer target and conditional expression in
+    sequence fixes both taken and fall-through edges. Keep label identities
+    so a subsequent edit can still select the same destination. Permit IEC
+    case differences and the parser's grouping of multi-input Boolean wires.
+    """
+    if len(before) != len(after):
+        return False
+
+    def operand(term):
+        return None if term is None else expression(term.text())
+
+    def identity(step):
+        return (step.kind, step.name.upper(), operand(step.value),
+                tuple((pin.upper(), operand(arg)) for pin, arg in step.inputs),
+                tuple((pin.upper(), value.upper()) for pin, value in step.outputs))
+
+    return all(left == right or identity(left) == identity(right)
+               for left, right in zip(before, after, strict=True))
+
+
 def _match(selector, labels):
     model = _Model(labels)
     intervals = _intervals(model)
@@ -294,6 +317,8 @@ class Lower:
 
 def _case_labels(test):
     """Recognize disjunctions of singleton and inclusive-range matches."""
+    if test.function:
+        return None
     if test.name == "OR" and len(test.args) == 2:
         a, b = map(_case_labels, test.args)
         if a and b and a[0] == b[0]:
@@ -303,7 +328,10 @@ def _case_labels(test):
         high = low
     elif test.name == "AND" and len(test.args) == 2:
         a, b = test.args
-        if (a.name, b.name) != ("GE", "LE") or not a.args or not b.args or a.args[0] != b.args[0]:
+        # GE/LE can be IEC comparison chains. A range describes exactly
+        # two binary comparisons and may never drop a third operand.
+        if ((a.name, b.name) != ("GE", "LE") or a.function or b.function
+                or len(a.args) != 2 or len(b.args) != 2 or a.args[0] != b.args[0]):
             return None
         selector, low, high = a.args[0], a.args[1], b.args[1]
     else:
@@ -387,8 +415,9 @@ class Lift:
             add = self.steps[last-1]
             is_for = (self.steps[i].name.startswith("FORHEAD") and init and init.kind == "write"
                       and add.kind == "write" and add.name == init.name
-                      and add.value.name == "ADD" and len(add.value.args) == 2
-                      and add.value.args[0] == Term(init.name) and condition.args
+                      and add.value.name == "ADD" and not add.value.function and len(add.value.args) == 2
+                      and add.value.args[0] == Term(init.name) and len(condition.args) == 2
+                      and not condition.function
                       and condition.args[0] == Term(init.name)
                       and not add.value.args[1].args and re.fullmatch(r"-?\d{1,16}", add.value.args[1].name))
             if is_for:

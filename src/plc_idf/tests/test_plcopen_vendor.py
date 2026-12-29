@@ -28,6 +28,11 @@ LATCH = {"name": "Demo.Latch", "kind": "functionBlock",
 SEND = {"name": "Demo.Send", "kind": "procedure",
         "inputs": {"Start": "BOOL", "Count": "INT"}, "inouts": {"Count": "INT"},
         "outputs": {"Ack": "BOOL"}}
+TICK = {"name": "Demo.Tick", "kind": "function", "result": "INT",
+        "inputs": {"Count": "INT"}, "inouts": {"Count": "INT"}}
+COPY = {"name": "Demo.Copy", "kind": "procedure",
+        "inputs": {"Count": "INT"}, "inouts": {"Count": "INT"},
+        "outputs": {"First": "INT", "Second": "INT"}}
 SOURCE = """(* 20 ms memory-only test. No physical association or RETAIN.
 Unitless input count X and output Y default to 0, flags to FALSE. *)
 PROGRAM MAIN
@@ -176,6 +181,81 @@ def test_procedure_edit_preserves_reference_direction_and_watch_binding():
         for bad in ("X", "Y + 1", "Ready"):
             with pytest.raises(ValueError):
                 apply_unit_edit(SOURCE, dict(edit, pin="COUNT", value=bad))
+
+
+def _draft(statement):
+    return ("PROGRAM MAIN VAR_INPUT R : INT; END_VAR "
+            "VAR X, Y, I : INT; A, B : ARRAY [0..5] OF INT; END_VAR "
+            + statement + " END_PROGRAM")
+
+
+def _change(source, op, value, **old):
+    model = analyze_unit(source)
+    return apply_unit_edit(source, {"network": 0, "call": 0, "source_sha256": model["source_sha256"],
+                                    "op": op, "value": value, **old})
+
+
+def test_declared_rename_must_bind_arguments_and_parent_result():
+    check = dict(SCALE, name="Demo.Check", result="BOOL", aliases=[])
+    mutable = dict(SCALE, name="Demo.Mutable", aliases=["MutLocal"], inouts={"X": "INT"})
+    with vendor_scope(_catalog(SCALE, TICK, COPY, LATCH, check, mutable)):
+        source = _draft("Y := Demo.Scale(X, 1);")
+        alias = _change(source, "instruction_name", "ScaleLocal")
+        assert "Y := SCALELOCAL(X, 1);" in parse_ld(export_plcopen(alias)["xml"])["source"]
+        for name in ("Demo.Tick", "Demo.Copy", "Demo.Latch", "Demo.Check", "Unknown.New", "Demo.Mutable"):
+            with pytest.raises(ValueError):
+                _change(source, "instruction_name", name)
+        write = _draft("Y := Demo.Mutable(X, (* preserve *) 1);")
+        assert _change(write, "instruction_name", "MutLocal") == write.replace("Demo.Mutable", "MutLocal")
+        with pytest.raises(ValueError):
+            _change(write, "instruction_name", "Demo.Scale")
+        nested = _draft("Y := Demo.Scale(Demo.Scale(X, 1), 2);")
+        with pytest.raises(ValueError):
+            _change(nested, "instruction_name", "Demo.Check", call=1)
+        for malformed in ("Y := Demo.Tick(X, 1);", "Y := Demo.Tick(Other := X);",
+                          "Y := Demo.Copy(X);", "Demo.Copy(First => Y);"):
+            with pytest.raises(ValueError):
+                _change(_draft(malformed), "port", "I", port=0)
+
+
+def test_nested_input_edit_cannot_bypass_enclosing_call_bindings():
+    copy = dict(COPY, inputs={"Value": "INT", "Count": "INT"})
+    with vendor_scope(_catalog(copy, SCALE, TICK)):
+        source = _draft("Demo.Copy(Value := Demo.Scale(Y, 1), Count := X, First => Y);")
+        for port, value in ((2, "X"), (1, "Y"), (0, "Demo.Tick(Y)")):
+            with pytest.raises(ValueError):
+                _change(source, "port", value, port=port)
+        inner = _change(source, "port", "3", call=1, port=1)
+        outer = _change(inner, "port", "I", port=2)
+        assert "DEMO.COPY(VALUE := DEMO.SCALE(Y, 3), COUNT := X, FIRST => I);" in (
+            parse_ld(export_plcopen(outer)["xml"])["source"])
+
+
+def test_outputs_share_no_slot_or_address_dependency_with_reference_bindings():
+    with vendor_scope(_catalog(COPY, TICK)):
+        source = _draft("Demo.Copy(Count := A[0], First => X, Second => Y);")
+        function = _draft("X := Demo.Tick(A[0]);")
+        xml = export_plcopen(source)["xml"]
+        fn_xml = export_plcopen(function)["xml"]
+        for value in ("Y", "A[+00]", "A[I]", "A[MAX(I, 1)]", "R"):
+            with pytest.raises(ValueError):
+                _change(source, "pin", value, pin="First")
+            with pytest.raises(ValueError):
+                export_plcopen(source.replace("First => X", "First => " + value))
+            with pytest.raises(ValueError):
+                parse_ld(xml.replace("<expression>X</expression>", f"<expression>{value}</expression>"))
+        for value in ("A[0]", "A[I]", "A[MAX(I, 1)]", "B[A[0]]"):
+            with pytest.raises(ValueError):
+                _change(function, "instruction_target", value)
+            with pytest.raises(ValueError):
+                export_plcopen(function.replace("X :=", value + " :="))
+            with pytest.raises(ValueError):
+                parse_ld(fn_xml.replace("<expression>X</expression>", f"<expression>{value}</expression>"))
+        with pytest.raises(ValueError):
+            export_plcopen(_draft("A[I] := Demo.Tick(I);"))
+        for value in ("A[1]", "B[I]", "B[A[1]]"):
+            edited = _change(function, "instruction_target", value)
+            assert value + " := DEMO.TICK(A[0]);" in parse_ld(export_plcopen(edited)["xml"])["source"]
 
 
 def test_vendor_cli_requires_explicit_catalog_and_xml(tmp_path, capsys):

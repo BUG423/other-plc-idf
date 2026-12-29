@@ -111,16 +111,27 @@ def _constant(value):
     return None
 
 
-def _check_loop_entries(steps, labels, jumps):
+def _check_loop_entries(steps):
     # A foreign edge to a counted-loop header or body can bypass its
     # initialization (including an array index becoming invalid). Identify
     # the complete FOR skeleton; a label's *name* alone proves nothing.
+    # Consecutive labels all enter the same basic block. A newly inserted
+    # alias before a loop head must not disguise the preceding initializer.
+    # Compact them only in this proof; preserve every label on exchange.
+    compact, labels = [], {}
+    for step in steps:
+        if step.kind != "label" or not compact or compact[-1].kind != "label":
+            compact.append(step)
+        if step.kind == "label":
+            labels[step.name.upper()] = len(compact) - 1
+    steps = compact
+    jumps = {i: labels[s.name.upper()] for i, s in enumerate(steps) if s.kind == "jump"}
     for tail, head in jumps.items():
         if not 0 < head < tail - 2 or steps[tail].value is not None:
             continue
         init, gate, update = steps[head - 1], steps[head + 1], steps[tail - 1]
         if (init.kind != "write" or gate.kind != "jump" or not gate.value
-                or labels[_label(gate.name)] != tail + 1 or update.kind != "write" or update.name != init.name):
+                or labels[gate.name.upper()] != tail + 1 or update.kind != "write" or update.name != init.name):
             continue
         test = gate.value.inverse()
         counter = Term(init.name)
@@ -168,7 +179,7 @@ def validate_steps(steps):
         successors[i] = edges
         for dest in edges:
             parents[dest].add(i)
-    _check_loop_entries(steps, labels, jumps)
+    _check_loop_entries(steps)
 
     def reach(first, edges):
         seen, work = {first}, [first]

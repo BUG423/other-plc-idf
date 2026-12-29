@@ -19,7 +19,7 @@ from .plcopen_flow import Lift, Lower, Step, Term, expression, pins
 from .plcopen_pous import signature
 from .structured_ld import _export_graph
 from .typed_ladder import _Drawing, _TaskReader
-from .watch_logic import _Model
+from .watch_logic import _Model, _independent_writes
 
 _TRANSFERS = {"label", "jump", "return"}
 # Pinned MatIEC lib/standard_functions.txt has explicitly typed arithmetic
@@ -60,7 +60,7 @@ def _atom(text, model, *, target=False):
     return Term(word)
 
 
-def _references(model, kind, params):
+def _references(model, kind, params, outputs=()):
     """Validate each reference as one distinct, statically writable slot."""
     sig = signature(kind)
     refs = sig.inouts if sig else {}
@@ -71,6 +71,8 @@ def _references(model, kind, params):
                  and model.assignable_type(term.name)==expected and term.name not in bound,
                  f"{kind}.{key} needs a distinct writable {expected} variable")
         bound.add(term.name)
+    _require(_independent_writes((*bound, *(dest for _, dest in outputs))),
+             "block outputs and VAR_IN_OUT bindings must be independent")
     return refs
 
 
@@ -82,8 +84,9 @@ def _effects(step):
         sig = signature(term.name)
         if sig and sig.inouts:
             _require(root and step.kind=="write", "VAR_IN_OUT function requires a standalone assignment")
-            _require(all(v.name!=step.name for k,v in zip(sig.inputs,term.args,strict=True) if k in sig.inouts),
-                     "function result would overwrite its VAR_IN_OUT binding")
+            refs = [v.name for k,v in zip(sig.inputs,term.args,strict=True) if k in sig.inouts]
+            _require(_independent_writes((step.name, *refs)),
+                     "function result conflicts with its VAR_IN_OUT binding")
         for child in term.args:
             visit(child)
     visit(step.value,True)
@@ -135,7 +138,7 @@ class _Writer:
             procedure = step.name in self.model.procedures
             kind = step.name if procedure else self.model.types[step.name]
             _require(kind in self.model.block_outputs, "unsupported block signature")
-            refs = _references(self.model,kind,dict(step.inputs))
+            refs = _references(self.model,kind,dict(step.inputs),step.outputs)
             inputs = self.arguments(dict(step.inputs),refs)
             _require(inputs, "LD call requires at least one connected input")
             outputs = {k:t for k,t in self.model.block_pins[kind].items() if k in self.model.block_outputs[kind]}
@@ -176,6 +179,9 @@ class _Reader:
         self.rails, self.coils, self.seen = set(), set(), set()
         self.steps = []
         _require(0 < len(ld) <= 8192, "invalid LD node count")
+        # Generated coil-storage labels are private. Never let an XML
+        # jump bind to one merely because a real destination is missing.
+        self.labels = {_name(n.get("label")).upper() for n in ld if n.tag == "label"}
         ordered = [n for n in ld if not n.tag.endswith("PowerRail")]
         ranks = [_id(n.get("executionOrderId","0")) for n in ordered]
         _require(not any(ranks) or min(ranks)>0 and len(set(ranks))==len(ranks),
@@ -300,6 +306,7 @@ class _Reader:
             _require(not (set(node.attrib)-{"label","localId","width","height","executionOrderId","globalId"}),
                      "unsupported LD control attributes")
             label = _name(node.get("label")).upper() if tag!="return" else ""
+            _require(tag != "jump" or label in self.labels, "missing LD jump target")
             _require(tag!="return" or "label" not in node.attrib, "return cannot target a label")
             test = self.read(node, optional=True)
             if test:
@@ -366,7 +373,9 @@ class _Reader:
                          and pin not in dict(self.steps[-1].outputs), "invalid block output mapping")
                 _require(expected==self.model.block_pins[block][pin], "block output type mismatch")
                 call = self.steps.pop()
-                self.action(replace(call, outputs=call.outputs+((pin,dest),)))
+                outputs = call.outputs + ((pin, dest),)
+                _references(self.model, block, dict(call.inputs), outputs)
+                self.action(replace(call, outputs=outputs))
                 return
             value = self.read(node)
             if inverse:
@@ -377,6 +386,9 @@ class _Reader:
                 self.action(Step("write",dest,value))
             else:
                 name = f"STORE{key}"
+                while name in self.labels:
+                    name += "X"
+                    _require(len(name) <= 63, "no available coil-storage label")
                 self.action(Step("jump",name,Term("NOT",(value,))))
                 self.action(Step("write",dest,Term("TRUE" if mode=="set" else "FALSE")))
                 self.action(Step("label",name))
@@ -393,6 +405,13 @@ def read_flow(root, pou, ld, name, map_io=False):
         header, fields, mappings = read_types(root, pou, name, map_io=map_io)
         edges = {}
         occupied = set(_Model(header).words)
+        # An external jump condition may already read e.g. LDEDGE5.Q,
+        # even when no such instance was declared. An implicit edge
+        # detector must never make that unresolved reference valid.
+        for item in ld.iter():
+            raw = item.text if item.tag in ("variable", "expression") else item.get("instanceName")
+            if raw:
+                occupied.update(re.findall(r"\bLDEDGE\d+X*\b", raw.upper(), re.ASCII))
         for node in ld:
             if node.tag not in ("contact","coil") or node.get("edge","none")=="none":
                 continue
@@ -409,6 +428,7 @@ def read_flow(root, pou, ld, name, map_io=False):
             fields[instance] = _Field(instance, "VAR", kind)
             header += f"VAR\n    {instance} : {kind};\nEND_VAR\n"
         steps = _Reader(ld, _environment(header),edges).steps
+        from .plcopen_flow import same_flow
         from .plcopen_jumps import explicit_body, lower_jumps, validate_steps
         # Preserve explicitly named user destinations. Generated structural
         # targets can be folded only when their actual control edges match.
@@ -418,16 +438,27 @@ def read_flow(root, pou, ld, name, map_io=False):
             label) for label in labels)
         if any(s.kind=="jump" for s in steps):
             validate_steps(steps)
+        # A structurally plausible label name is no proof of a compiler
+        # pattern. Re-lower the candidate, checking actual XML transfers and
+        # action order before removing labels. The one synthetic ENTRY on a
+        # straight-line export and private coil storage are not user edges.
+        controls = any(n.tag=="jump" or n.tag=="label" and
+                       (n.get("label", "").upper() != "ENTRY" or steps[0].kind!="label")
+                       for n in ld)
         if not direct:
             try:
                 body = Lift(steps).source()
-            except LadderError:
+                restored = _export_graph(header+"\n"+body+"\nEND_PROGRAM", TypedEditor)
+                if controls:
+                    direct = not same_flow(steps, Lower(restored).lower())
+            except ValueError:
+                if not controls:
+                    raise
                 direct = True
         if direct:
             body = explicit_body(steps)
-            restored, _ = lower_jumps(header+"\n"+body+"\nEND_PROGRAM")
-        else:
-            restored = _export_graph(header+"\n"+body+"\nEND_PROGRAM", TypedEditor)
+            restored, roundtrip = lower_jumps(header+"\n"+body+"\nEND_PROGRAM")
+            _require(same_flow(steps, roundtrip), "explicit LD transfer or action changed on reconstruction")
         _require(all(n["kind"]!="st" for n in restored["networks"]), "could not validate reconstructed LD actions")
         return header, fields, mappings, body.splitlines(), len(restored["networks"])
     except (KeyError, IndexError, RecursionError, TypeError, AttributeError):
