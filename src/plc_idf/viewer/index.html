@@ -27,7 +27,9 @@
 <main>
   <aside>
     <div class="sidebar-top">
-      <div><h1>变量监视</h1><span id="total"></span></div>
+      <div><h1>变量监视</h1><span id="total"></span><span class="spacer"></span>
+        <button id="unknownOnly" aria-pressed="false" title="仅查看当前没有有效数值的接口">未知</button>
+      </div>
       <label class="search">
         <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></svg>
         <input type="search" placeholder="搜索变量或类型" id="filter" aria-label="搜索变量或类型" autocomplete="off">

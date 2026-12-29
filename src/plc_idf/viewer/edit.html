@@ -4,9 +4,11 @@
     <button id="redo" title="重做 ⌘/Ctrl Shift Z" aria-label="重做"><svg viewBox="0 0 24 24"><path d="m15 5 6 6-6 6m6-6H11q-8 0-8 8"/></svg></button>
     <i></i>
     <button id="import">导入 LD</button><input id="xml" type="file" accept=".xml,.xmlplcopen" hidden>
+    <button id="xmlout" title="导出可独立解析的 PLCopen 梯形图">导出 LD</button>
     <button id="download">导出 ST</button><button id="reload">重新载入</button>
     <span class="spacer"></span><span id="modified"></span>
     <button id="restartLocal" hidden>运行已保存版本</button>
+    <button id="compare" hidden>校验 LD 往返</button>
     <button id="verify">验证草稿</button>
     <button id="save" class="primary" title="保存到工程源文件 ⌘/Ctrl S">保存 ST</button>
   </div>

@@ -20,6 +20,32 @@ from .watch_server import present
 MAX_REPLAY_BYTES = 64 * 1024 * 1024
 
 
+def _projection(source):
+    """Show the same ordered control regions in both viewer and editor.
+
+    Only explicit site marks describe execution. In particular, showing the
+    body of a loop cannot assert that it ran or that a contact was sampled.
+    The older read-only parser also covers non-editable source fragments.
+    """
+    from .edit_model import analyze
+    from .backends.watch import BLOCK_PINS, WATCH_TYPES
+    graph = analyze(source)
+    if not graph["networks"]:
+        return {"declared":{}, **logic_model(source, dynamic=True)}
+    declared = {}
+    for name, kind in graph["types"].items():
+        if kind in WATCH_TYPES:
+            declared[name] = kind
+        elif kind in BLOCK_PINS:
+            declared.update({name+"."+pin: typ for pin, typ in BLOCK_PINS[kind].items()})
+    for n in graph["networks"]:
+        if n["kind"] == "block":
+            for k in (*n["inputs"], *n["results"]):
+                declared.setdefault(n["target"]+"."+k, n["pin_types"][k])
+    return {**{k:graph[k] for k in ("networks", "references", "warnings")},
+            "declared": declared}
+
+
 def _project(root, manifest, mode):
     source = vr._read(root / manifest["source"], 1024 * 1024).decode("utf-8-sig")
     source = source.replace("\r\n", "\n").replace("\r", "\n")
@@ -35,7 +61,7 @@ def _project(root, manifest, mode):
     return {"project": manifest["name"], "mode": mode, "source": source,
             "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
             "target": manifest["target"]["id"] if external else "open-linux",
-            "signals": signals, "cycle_ms": cycle, **logic_model(source)}
+            "signals": signals, "cycle_ms": cycle, **_projection(source)}
 
 
 def _frame(sample):

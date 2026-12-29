@@ -7,11 +7,22 @@ const replay = data.mode === "replay";
 let editor = null;
 const groups = [
   ["I", "输入", data.signals.inputs], ["Q", "输出", data.signals.outputs],
-  ["M", "内部变量与引脚", data.watch_types || {}]
+  ["M", "内部变量与引脚", data.watch_types || {}], ["?", "声明可见 · 未采样", {}]
 ];
-const types = new Map(groups.flatMap(([, , map]) =>
-  Object.entries(map).map(([name, type]) => [name.toUpperCase(), type])));
-const keys = [...types.keys()];
+const types = new Map(), keys = [];
+function bindPoints() {
+  groups[2][2]=data.watch_types || {};
+  types.clear();
+  for (const [, , map] of groups.slice(0,3))
+    for (const [name,type] of Object.entries(map)) types.set(name.toUpperCase(),type);
+  // Keep declared-but-omitted leaves visible without inventing a value,
+  // a hardware address or a binding for another build's data.
+  const absent=Object.entries(data.declared || {}).filter(([name])=>!types.has(name));
+  groups[3][2]=Object.fromEntries(absent);
+  for (const [name,type] of absent) types.set(name,type);
+  keys.splice(0,keys.length,...types.keys());
+}
+bindPoints();
 const esc = value => String(value).replaceAll("&","&amp;").replaceAll("<","&lt;")
   .replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
 const plot = $("viewport");
@@ -20,6 +31,7 @@ let selected = "", line = 0, timer, following = !replay, index = 0;
 let frames = replay ? data.traces[0].frames : [];
 const historyFrames = [];
 let gap = false, hasSample = false;
+let currentFrame=null, onlyUnknown=false;
 let quality = replay ? "replay" : "starting", age = 0, values = {};
 const known = v => v !== null && v !== undefined;
 const tone = v => !known(v) ? "warn" : typeof v === "number" ? "num" : v ? "on" : "off";
@@ -42,9 +54,14 @@ const descriptions = {events:"本次扫描实际执行的已跟踪语句 · 数�
 
 function signals() {
   const query = $("filter").value.trim().toUpperCase();
+  const missing=keys.filter(k=>!known(value(k))).length;
+  $("unknownOnly").textContent="未知 "+missing;
+  $("unknownOnly").setAttribute("aria-pressed",String(onlyUnknown));
+  $("unknownOnly").title=onlyUnknown?"显示全部接口":"仅查看未知接口 · 有值 "+(keys.length-missing)+" / "+keys.length;
   let html = "", count = 0;
   for (const [symbol,title,map] of groups) {
-    const rows = Object.keys(map).filter(k => (k.toUpperCase()+" "+map[k]).includes(query));
+    const rows = Object.keys(map).filter(k => (!onlyUnknown || !known(value(k.toUpperCase()))) &&
+      (k.toUpperCase()+" "+map[k]).includes(query));
     if (!rows.length) continue;
     count += rows.length;
     html += `<div class="group"><b>${symbol}</b>${title}<span>${rows.length}</span></div>`;
@@ -56,7 +73,7 @@ function signals() {
         <span class="type">${esc(map[name])}</span>${tag(key)}</button>`;
     }
   }
-  $("total").textContent = query ? count+" / "+keys.length : keys.length;
+  $("total").textContent = query || onlyUnknown ? count+" / "+keys.length : keys.length;
   $("signals").innerHTML = html || '<p class="empty">没有匹配的变量</p>';
 }
 
@@ -72,7 +89,7 @@ function operand(raw) {
   return null;
 }
 function contact(c) {
-  if (c.before_write || !hasSample) return null;
+  if (c.unobserved || c.before_write || !hasSample) return null;
   if (c.variable==="TRUE" || c.variable==="FALSE") return c.variable==="TRUE";
   if (!c.op) return typeof value(c.variable) === "boolean" ? value(c.variable) : null;
   let a = operand(c.left), b = operand(c.right);
@@ -97,11 +114,13 @@ function inspect() {
     for (const r of data.networks) {
       if (r.target!==selected || !["coil","set","reset"].includes(r.kind)) continue;
       const title = {coil:"通路",set:"置位条件",reset:"复位条件"}[r.kind];
-      const result = power(r.paths);
+      if (r.flow_unknown || r.dynamic_target) continue;
+      const paths=r.effective_paths||r.paths;
+      const result = power(paths);
       const state = !known(result) ? "未知" : result ? "成立" : "不成立";
       const reasons = [];
       if (!result) {
-        for (const path of r.paths) {
+        for (const path of paths) {
           const c = path.find(p=>closed(p)===false) || path.find(p=>!known(closed(p)));
           if (!c) continue;
           const name = c.op ? (c.negated?"NOT ":"")+c.variable : c.variable;
@@ -143,7 +162,7 @@ function drawContact(c,x,y) {
     label(0,28,status,c.op?cls:tone(v))+"</g>", c.variable+" · "+(c.negated?"取反 · ":"")+status);
 }
 function drawCoil(r,x,y,total) {
-  const v = value(r.target), letter = ({set:"S",reset:"R"})[r.kind] || "";
+  const v = r.dynamic_target?null:value(r.target), letter = ({set:"S",reset:"R"})[r.kind] || "";
   const state = tone(letter ? total : v);
   return element(r.target, `<g transform="translate(${x} ${y})">` +
     '<rect x="-29" y="-32" width="58" height="66" fill="transparent"/>' +
@@ -179,6 +198,8 @@ function drawBlock(r,x,y,w,inputs,outputs) {
 
 function drawing(r, available) {
   if (r.kind==="st") return `<pre class="raw">${esc(r.text)}</pre>`;
+  if (r.kind==="jump") return '<div class="jump"><span>↱</span><b>'+esc(r.target)+
+    '</b> '+(r.target==="EXIT"?"退出当前循环":"结束当前调用")+'</div>';
   const block = r.kind==="block", move = r.kind==="move";
   const paths = r.paths.length ? r.paths : [[]];
   const cols = Math.max(0,...paths.map(p=>p.length));
@@ -199,7 +220,7 @@ function drawing(r, available) {
   const first = cy-(paths.length-1)*35, last = cy+(paths.length-1)*35;
   let html = `<svg role="img" aria-label="${esc(r.text)}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
     <path class="rail" d="M${left} 0V${h} M${right} 0V${h}"/>`;
-  const supply = hasSample ? (r.supply_paths ? power(r.supply_paths) : true) : null;
+  const supply = hasSample && !r.flow_unknown ? (r.supply_paths ? power(r.supply_paths) : true) : null;
   const total = and(supply,power(r.paths));
   if (!block || guarded) {
     html += wire(left,cy,start,cy,supply)+wire(start,first,start,last,supply);
@@ -226,16 +247,60 @@ function drawing(r, available) {
     html+=wire(end,cy,target-dx,cy,total)+wire(target+dx,cy,right,cy,total);
     html+=`<rect class="block" x="${target-dx}" y="${cy-29}" width="${dx*2}" height="58" rx="4"/>`;
     html+=label(target,cy-7,r.expression+" → "+r.target,"label "+picked(r.target));
-    html+=label(target,cy+16,text(value(r.target),r.target),tone(value(r.target)));
+    const result=r.dynamic_target?null:value(r.target);
+    html+=label(target,cy+16,text(result,r.target),tone(result));
   } else {
     html+=wire(end,cy,target-15,cy,total)+'<g data-coil="">'+drawCoil(r,target,cy,total)+"</g>";
-    html+=wire(target+15,cy,right,cy,r.kind==="coil"?value(r.target):total);
+    html+=wire(target+15,cy,right,cy,r.kind==="coil"?(r.dynamic_target?null:value(r.target)):total);
     if (r.guard_paths) {
       const enable = power(r.guard_paths);
       html+=label(left+9,14,"EN "+text(enable),tone(enable),"start");
     }
   }
   return html+"</svg>";
+}
+
+// Only a matching compiler site with the same source position may contribute
+// an execution count. A missing event in a truncated scan proves nothing.
+function executions(n) {
+  if (!hasSample || !currentFrame?.trace || !data.trace_sites || n.start==null) return "";
+  if (n.column==null) {
+    const prefix=Array.from(data.source).slice(0,n.start).join("");
+    n.column=Array.from(prefix.slice(prefix.lastIndexOf("\n")+1)).length+1;
+  }
+  const site=data.trace_sites.find(s=>s.line===n.line && s.column===n.column && s.target===n.target);
+  if (!site) return "";
+  const events=currentFrame.trace.filter(ev=>ev.site===site.site);
+  const partial=currentFrame.trace_dropped>0;
+  if (!events.length && partial) return "";
+  let caption=events.length?(partial?"至少 ":"")+"执行 "+events.length+" 次":"未执行";
+  if (events.length>1 && site.kind==="assign") {
+    const series=events.map(e=>text(e.values[site.target],site.target));
+    caption+=" · "+(series.length>5?[...series.slice(0,2),"…",...series.slice(-2)]:series).join(" → ");
+  }
+  const hint=events.map(e=>Object.entries(e.values).map(([k,v])=>k+" = "+text(v,k)).join("  ")).join("\n");
+  return `<span class="ran ${events.length?"done":""}" title="${esc(hint||caption)}">${caption}</span>`;
+}
+function controlHeader(n, editable=false) {
+  return (n.controls || []).map((region,i)=>{
+    const can=editable && region.fields.some(f=>f.editable);
+    const title="第 "+region.line+" 行"+(can?" · 修改控制条件":"");
+    const content=esc(region.text);
+    return can?`<button type="button" data-region="${i}" title="${title}">${content}</button>`:
+      `<span title="${title}">${content}</span>`;
+  }).join('<i>›</i>');
+}
+function networkBody(n,width,editable=false) {
+  const parts=[controlHeader(n,editable),executions(n)];
+  const status=hasSample;
+  if (n.flow_unknown) {
+    parts.push('<span class="uncertain">路径未推导</span>');
+    hasSample=false;
+  }
+  try {
+    const header=parts.filter(Boolean).join("");
+    return (header?'<div class="scope">'+header+"</div>":"")+drawing(n,width);
+  } finally {hasSample=status;}
 }
 function ladder() {
   const gutter = window.innerWidth<=760?43:window.innerWidth<=980?52:72;
@@ -249,7 +314,7 @@ function ladder() {
     const hit = selected ? refs.has(selected) : r.line===line;
     return `<div class="network ${hit?"hit":""}" data-line="${r.line}">
       <div class="idx"><b>${pad(i+1)}</b><button data-source="${r.line}" title="定位 ST 第 ${r.line} 行">L${r.line} ↗</button></div>
-      <div class="drawing">${drawing(r,available)}</div></div>`;
+      <div class="drawing">${networkBody(r,available)}</div></div>`;
   }).join("");
 }
 
@@ -314,6 +379,7 @@ function events(frame) {
 
 function render(locate=false) {
   const frame = healthy() || !following ? frames[index] : null;
+  currentFrame=frame;
   hasSample = !!frame;
   values = frame?.values || {};
   const historical = !following && !replay;
@@ -406,6 +472,7 @@ $("scenario").onchange = e=>{
   pause(); frames = data.traces[e.target.selectedIndex].frames; index=0; render();
 };
 $("filter").oninput = signals;
+$("unknownOnly").onclick = ()=>{onlyUnknown=!onlyUnknown;signals();};
 $("clear").onclick = ()=>{selected=""; line=0; render();};
 document.addEventListener("click", e=>{
   if (editor && e.composedPath().includes($("studio"))) return;

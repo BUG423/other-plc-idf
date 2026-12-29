@@ -100,3 +100,7 @@
   nav button {padding-inline:4px}
 }
 @media(forced-colors:active){#highlight{display:none}#draft{color:CanvasText;-webkit-text-fill-color:CanvasText}}
+#studio .scope button {font:600 11px/1.5 var(--mono); color:#155099; padding:1px 5px; border:1px solid #d3dfed; background:#fff; border-radius:3px; text-align:left; overflow-wrap:anywhere}
+#studio .scope button:hover {background:#e1eeff; border-color:#93b1d3}
+#compare {border:1px solid #b8c9db; color:#1a547f}
+#editModal textarea {resize:vertical; font:13px/1.55 var(--mono); tab-size:4; padding:8px; border:1px solid #bacbd8; border-radius:4px; min-height:96px; color:var(--ink); width:100%}

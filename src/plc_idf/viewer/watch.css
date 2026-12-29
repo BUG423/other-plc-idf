@@ -188,3 +188,16 @@ dialog button:hover {background:#084587}
 .event-note {padding:7px 16px; margin:0; color:var(--warn); background:#fff3da}
 nav {overflow-x:auto; scrollbar-width:thin}
 nav button {flex-shrink:0}
+/* Use the same branch order and trace badges in the editable and sampled graphs. */
+#unknownOnly {font-size:12px; padding:3px 7px; color:var(--muted); border:1px solid var(--border); white-space:nowrap}
+#unknownOnly[aria-pressed=true] {color:#934803; background:#fff3de; border-color:#e0ba83}
+.scope {position:sticky; left:0; display:flex; align-items:center; gap:5px; flex-wrap:wrap; padding:4px 10px; background:#f5f8fb; font:11px/1.55 var(--mono); color:#445e79; overflow-wrap:anywhere}
+.scope i {font:15px/1 var(--mono); color:#7b92a8}
+.scope .uncertain {font-family:system-ui; color:#8c530f}
+.scope .ran {margin-left:auto; white-space:nowrap; font:11px/1.6 system-ui; color:#597188}
+.scope .ran.done {color:var(--green); font-weight:600}
+.scope .ran.done::before {content:""; display:inline-block; width:6px; height:6px; background:var(--on); border-radius:50%; margin-right:5px; vertical-align:2px}
+.jump {display:flex; gap:12px; align-items:center; padding:14px 25px; color:#55687b; font-size:12px}
+.jump span {font:24px var(--mono); color:#164e83}
+.jump b {font:600 14px var(--mono); color:#164e83}
+@media(max-width:760px){#unknownOnly {margin-left:6px; padding:2px 4px; font-size:11px} .sidebar-top .search {width:43%}}
