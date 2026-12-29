@@ -511,7 +511,9 @@ def to_plcopen_xml(program: LadderProgram) -> str:
         rail_id = next_id()
         rail = _node(body, "leftPowerRail", localId=rail_id, width=4, height=height)
         _position(rail, 20, y)
-        _position(_node(rail, "connectionPointOut"), 4, height // 2, relative=True)
+        # TC6 2.01 ldObjects extends only the left rail's output with a
+        # required string. This rail has a single, unnamed power output.
+        _position(_node(rail, "connectionPointOut", formalParameter=""), 4, height // 2, relative=True)
         incoming = []
         for branch, path in enumerate(paths):
             previous, point = rail_id, (24, y + height // 2)
@@ -587,6 +589,9 @@ def validate_plcopen_xml(xml: str) -> dict:
         if element.tag not in {f"{{{NS}}}{name}" for name in ("contact","coil","leftPowerRail","rightPowerRail")}:
             raise LadderError("unsupported LD element")
         if element.find(f"{{{NS}}}position") is None: raise LadderError("LD element position missing")
+        if element.tag == f"{{{NS}}}leftPowerRail" and any(
+                "formalParameter" not in pin.attrib for pin in element.findall(f"{{{NS}}}connectionPointOut")):
+            raise LadderError("left power rail output requires a formalParameter")
         variable = element.find(f"{{{NS}}}variable")
         if element.tag in (f"{{{NS}}}contact", f"{{{NS}}}coil") and (
                 variable is None or variable.text not in variables):

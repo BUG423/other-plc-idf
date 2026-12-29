@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Offline TC6 2.01 XSD regression check, independent of the PLC-IDF runtime.
+
+Pass an original local PLCopen XSD and, optionally, UTF-8 XML files. Default
+checks cover the public Boolean, extended and typed emitters. The checker calls
+xmllint with networking disabled. No SDK installation, device or PLC execution
+is involved. See docs/usage/PLCOPEN_XSD.md for the pinned schema source.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SCHEMA = ROOT / ".plcidf/TC6_XML_V201.xsd"
+SCHEMA_SHA256 = "591b92ba65018a77c32ab9e606abf27bd810cb1f7761d972a85689531c51e20f"
+
+
+def _examples():
+    sys.path.insert(0, str(ROOT / "src"))
+    from plc_idf.ladder import export_ladder
+
+    base = ROOT / "examples/open_linux"
+    boolean = (base / "boolean_ladder/main.st").read_text(encoding="utf-8")
+    motor = (base / "motor/main.st").read_text(encoding="utf-8")
+    storage = """PROGRAM Batch
+        VAR_INPUT First, Second, Clear : BOOL; END_VAR
+        VAR_OUTPUT Latched : BOOL; END_VAR
+        IF First XOR Second THEN Latched := TRUE; END_IF;
+        IF Clear THEN Latched := FALSE; END_IF;
+        END_PROGRAM"""
+    numeric = """PROGRAM Level
+        VAR_INPUT Measured : INT; END_VAR
+        VAR_OUTPUT Limited : INT; High : BOOL; END_VAR
+        Limited := LIMIT(0, Measured + 1, 50);
+        High := Limited >= 25;
+        END_PROGRAM"""
+    for label, source, options in (
+        ("boolean", boolean, {}), ("extended", storage, {"extended": True}),
+        ("typed-blocks", motor, {"typed": True}), ("typed-numbers", numeric, {"typed": True}),
+    ):
+        yield label, export_ladder(source, **options)["xml"].encode("utf-8")
+
+
+def _validate(tool, schema, label, data):
+    if (not 0 < len(data) <= 8 * 1024 * 1024 or b"\0" in data
+            or re.search(br"<!\s*(DOCTYPE|ENTITY)", data, re.I)):
+        raise ValueError(f"{label}: invalid size, NUL or DTD")
+    data.decode("utf-8-sig")
+    result = subprocess.run([tool, "--nonet", "--noout", "--schema", str(schema), "-"],
+                            input=data, capture_output=True, timeout=30)
+    if result.returncode:
+        raise ValueError(f"{label}: {result.stderr[:2000].decode('utf-8', 'replace')}")
+
+
+def main(argv=None) -> int:
+    """Validate file arguments, or SDK examples when none are supplied.
+
+    Prints one JSON summary on success. A missing tool, unexpected schema,
+    timeout or invalid document terminates with a nonzero CLI status.
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--schema", type=Path, default=DEFAULT_SCHEMA)
+    parser.add_argument("xml", type=Path, nargs="*")
+    args = parser.parse_args(argv)
+    try:
+        tool = shutil.which("xmllint")
+        if not tool:
+            raise ValueError("xmllint is required for the optional XSD check")
+        schema = args.schema.resolve(strict=True)
+        if hashlib.sha256(schema.read_bytes()).hexdigest() != SCHEMA_SHA256:
+            raise ValueError("use the unmodified TC6 2.01 XSD described in docs/usage/PLCOPEN_XSD.md")
+        checked = []
+        sources = ((str(p), p.read_bytes()) for p in args.xml) if args.xml else _examples()
+        for label, data in sources:
+            _validate(tool, schema, label, data)
+            checked.append(label)
+    except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+        parser.error(str(error))
+    print(json.dumps({"ok": True, "schema_sha256": SCHEMA_SHA256, "checked": checked,
+                      "vendor_import_verified": False, "device_access": False}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -117,7 +117,8 @@ class _Drawing:
         x = 62
         if bit:
             rail, rail_id = self.node("leftPowerRail", 24, y, 4, 34)
-            _position(_node(rail, "connectionPointOut"), 4, 17, relative=True)
+            # The TC6 2.01 left rail requires the attribute even when unnamed.
+            _position(_node(rail, "connectionPointOut", formalParameter=""), 4, 17, relative=True)
             node, key = self.node("contact", x, y, width, 34, negated=str(inverse).lower())
             self.link(node, x, y, _Wire(rail_id, "", kind, 28, y+17), 17)
         else:
