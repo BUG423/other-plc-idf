@@ -233,3 +233,78 @@ def test_type_consistency_and_preserving_unaffected_spelling():
     assert change("Q := NOT NOT A AND B;", "remove", 0, path=0, contact=0) == "Q := B;"
     assert change("Q := A XOR B;", "toggle", 0, path=0, contact=0) == (
         "Q := NOT A AND NOT B OR NOT A AND B;")
+
+
+COMPOSITE = """(* GRAPH fixture: 20 ms, local nonretained booleans, no physical addresses.
+   The gate passes its enable bit to an output on each call. *)
+TYPE
+   Flags : STRUCT
+      Ready : BOOL;
+      Count : INT;
+   END_STRUCT;
+END_TYPE
+
+FUNCTION_BLOCK LocalGate
+VAR_INPUT
+    Armed : BOOL;
+END_VAR
+VAR_OUTPUT
+    Lamp : BOOL;
+END_VAR
+Lamp := Armed;
+END_FUNCTION_BLOCK
+
+PROGRAM MAIN
+VAR
+    bits : ARRAY [-1..1] OF BOOL;
+    item : Flags;
+    other : Flags;
+    gate : LocalGate;
+    start : BOOL := FALSE;
+    done : BOOL := FALSE;
+END_VAR
+item.Ready := start;
+gate(Armed := item.Ready, Lamp => bits[ 0 ]);
+bits[ -1 ] := gate.Lamp AND bits[0];
+done := bits[-1];
+END_PROGRAM
+
+CONFIGURATION Config0
+RESOURCE Res0 ON PLC
+    TASK scan (INTERVAL := T#20ms, PRIORITY := 0);
+    PROGRAM instance0 WITH scan : MAIN;
+END_RESOURCE
+END_CONFIGURATION
+"""
+
+
+def _composite_edit():
+    source = change(COMPOSITE, "pin", 1, pin="Armed", value="other.Ready")
+    source = change(source, "pin", 1, pin="Lamp", value="bits[ 1 ]")
+    source = change(source, "target", 2, value="other.Ready")
+    source = change(source, "rhs", 3, value="gate.Lamp OR bits[-1]")
+    return source
+
+
+def test_custom_block_and_static_leaves_keep_exact_ranges_and_declared_types():
+    graph = analyze(COMPOSITE)
+    assert not graph["warnings"]
+    assert {"ITEM.READY", "BITS[-1]", "BITS[1]"} <= set(graph["writable"])
+    assert not {"ITEM", "BITS", "GATE", "GATE.LAMP"}.intersection(graph["writable"])
+    assert _composite_edit() == (COMPOSITE
+        .replace("Armed := item.Ready, Lamp => bits[ 0 ]", "Armed := other.Ready, Lamp => bits[ 1 ]")
+        .replace("bits[ -1 ] :=", "other.Ready :=")
+        .replace("done := bits[-1]", "done := gate.Lamp OR bits[-1]"))
+    for value in ("bits[2]", "gate.Lamp", "item.Count", "bits[start]", "other"):
+        with pytest.raises(ValueError):
+            change(COMPOSITE, "target", 2, value=value)
+
+
+def test_real_compiler_accepts_edited_array_struct_and_custom_block(real_toolchain, tmp_path):
+    from plc_idf.backends.open_linux import OpenLinuxBackend
+
+    path = tmp_path / "draft.st"
+    path.write_text(_composite_edit(), encoding="utf-8")
+    result = OpenLinuxBackend(real_toolchain, tmp_path / "state").build(
+        path, tmp_path / "build", signals={"inputs": {"START": "BOOL"}, "outputs": {"DONE": "BOOL"}})
+    assert result["ok"], result

@@ -10,16 +10,16 @@ from __future__ import annotations
 import hashlib
 import re
 
-from .backends.watch import BLOCK_PINS
+from .backends.watch import WATCH_TYPES, _WATCH_INT
 from .ladder import Expr, LadderError
-from .open_contract import INTEGER_RANGES, SUPPORTED_TYPES, _RESERVED, validate_value
+from .open_contract import INTEGER_RANGES, _RESERVED
 from .watch_logic import _ALWAYS, _IDENT, _Model, _REFERENCE, _Unsupported, _and, _require
 
 
 _CONTROLS = {"FOR": "END_FOR", "WHILE": "END_WHILE", "REPEAT": "END_REPEAT",
              "CASE": "END_CASE", "IF": "END_IF"}
 _STOPS = {"END_IF", "ELSE", "ELSIF", "END_PROGRAM", ""}
-_SCALAR = SUPPORTED_TYPES | {"TIME"}
+_INTEGERS = INTEGER_RANGES | _WATCH_INT
 _LIMIT = 128 * 1024
 
 
@@ -181,9 +181,17 @@ class _Editor(_Model):
         return self.source.count("\n", 0, pos) + 1
 
     def writable(self, name):
-        return bool(_IDENT.fullmatch(name) and name not in _RESERVED
-                    and name not in self.readonly and
-                    (not self.types or self.types.get(name) in _SCALAR))
+        if not self.types:
+            return bool(_IDENT.fullmatch(name) and name not in _RESERVED)
+        return bool(_REFERENCE.fullmatch(name) and name not in self.readonly
+                    and self.types.get(name) in WATCH_TYPES)
+
+    def destination(self, value, kind):
+        # Static array indices and field names may contain spaces. Match
+        # normalized IEC identity but write exactly the spelling supplied.
+        words = _Model(value).words
+        _check(len(words) == 1 and self.writable(words[0]) and self.types.get(words[0]) == kind,
+               "目标须为同类型可写变量，不能写入输入、常量或功能块。")
 
     def attached_comment(self, n):
         # A trailing line comment, or a leading paragraph attached to this
@@ -280,7 +288,7 @@ class _Editor(_Model):
 
     def check_value(self, value, expected):
         parser = _Model(value)
-        parser.types = self.types
+        parser.inherit_types(self)
         _check(not (_RESERVED.intersection(parser.words)
                     - {"TRUE", "FALSE", "NOT", "AND", "OR", "XOR", "MOD"}),
                "表达式中包含保留关键字。")
@@ -296,7 +304,7 @@ class _Editor(_Model):
                 sides = []
                 for operand in (comparison["left"], comparison["right"]):
                     side = _Model(operand)
-                    side.types = self.types
+                    side.inherit_types(self)
                     if side.expression() is not None:
                         sides.append("BOOL")
                     elif any(token.startswith(("T#", "TIME#")) or
@@ -311,36 +319,37 @@ class _Editor(_Model):
                 if word in ("(", ")", "+", "-", "*", "/", "MOD"):
                     continue
                 is_time = word.startswith(("T#", "TIME#"))
-                if _IDENT.fullmatch(word.partition(".")[0]) and not is_time:
+                if _REFERENCE.fullmatch(word) and not is_time:
                     kind = parser.kind(word)
                     _check(kind == expected, f"变量 {word} 必须是 {expected}。")
                 elif expected == "TIME":
                     _check(is_time, "时间引脚需要 TIME 值，例如 T#60ms。")
                 else:
                     _check(not is_time, f"{expected} 不能使用 TIME 值。")
-                    if expected in INTEGER_RANGES:
+                    if expected in _INTEGERS:
                         _check(word.isdigit(), "整数引脚不能使用小数。")
-            if expected in INTEGER_RANGES and re.fullmatch(r"[+-]?\d+", value):
-                validate_value(int(value), expected)
+            if expected in _INTEGERS and re.fullmatch(r"[+-]?\d+", value):
+                lo, hi = _INTEGERS[expected]
+                _check(lo <= int(value) <= hi, f"数值超出 {expected} 范围。")
         return expr
 
     def pin(self, n, pin, value):
         _check(n["kind"] == "block" and isinstance(pin, str), "请选择功能块引脚。")
         key = pin.upper()
         block = n["block"]
-        _check(key in BLOCK_PINS.get(block, {}), "未知的标准功能块引脚。")
-        kind = BLOCK_PINS[block][key]
+        _check(key in self.block_pins.get(block, {}), "未知的功能块引脚。")
+        kind = self.block_pins[block][key]
         output = key in n["results"]
         if output:
-            _check(self.writable(value.upper()) and self.types.get(value.upper()) == kind,
-                   f"输出引脚需要可写的 {kind} 变量。")
+            self.destination(value, kind)
         else:
             self.check_value(value, kind)
         tokens = _Model(n["text"])
         for i, word in enumerate(tokens.words[:-1]):
             if word == key and tokens.words[i + 1] in (":=", "=>"):
-                length = len(n["outputs" if output else "pins"][key])
-                start = n["start"] + tokens.tokens[i + 2].start()
+                token = tokens.tokens[i + 2]
+                length = token.end() - token.start() if output else len(n["pins"][key])
+                start = n["start"] + token.start()
                 return self.replace(start, start + length, value)
         at = n["start"] + tokens.tokens[-2].start()
         comma = ", " if n["pins"] or n["outputs"] else ""
@@ -390,7 +399,7 @@ def analyze(source: str) -> dict:
 
 
 def _operand(value, inverted=False):
-    simple = re.fullmatch(r"[a-zA-Z_]\w*(?:\.\w+)?", value)
+    simple = _REFERENCE.fullmatch(value)
     return ("NOT " if inverted else "") + (value if simple else f"({value})")
 
 
@@ -494,17 +503,15 @@ def _modify(model, n, edit, value):
     if op == "pin":
         return model.pin(n, edit.get("pin"), value)
     if op == "target":
-        name = value.upper()
-        target = n["target"]
-        _check(model.writable(name) and model.types.get(name) == model.types.get(target),
-               "目标须为同类型可写变量，不能写入输入、常量或功能块。")
-        return model.replace(n["start"], n["start"] + len(target), value)
+        model.destination(value, model.types.get(n["target"]))
+        width = _Model(n["text"]).tokens[0].end()
+        return model.replace(n["start"], n["start"] + width, value)
     if op == "coil":
         _check(value in ("set", "reset") and n["kind"] in ("set", "reset", "coil"),
                "置位或复位只能用于 BOOL 赋值。")
         flag = "TRUE" if value == "set" else "FALSE"
         if n["kind"] == "coil":
-            target = n["text"][:len(n["target"])]
+            target = n["text"][:_Model(n["text"]).tokens[0].end()]
             return model.replace(n["start"], n["end"], f"IF {n['rhs']} THEN {target} := {flag}; END_IF;")
         return model.replace(*model.expression_bounds(n), flag)
     if op == "guard":
