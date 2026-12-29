@@ -2,6 +2,8 @@
 
 `plcidf ladder import` 读取 PLCopen TC6 2.0 或 2.01 XML 的变量声明、连线和执行顺序，生成可编辑的 ST 文件或本地内存项目。可读取其他工具生成的受支持网络，无需 SDK 专有元数据或原始 ST。导入过程不编译、不连接设备、不修改原文件。
 
+若文件是 PLC-IDF 导出的 `.ld.json`，用 `plcidf ladder import program.ld.json --output restored.st` 重建 ST。它使用[结构化图格式](STRUCTURED_LD.md)，保留原声明和任务，不接受 XML 专用的改名、任务适配、地址映射或新建项目选项。
+
 ## 试用
 
 在仓库根目录运行以下命令。示例先用 SDK 生成一份独立的 XML。有现成文件时，可直接把导入命令中的 XML 路径换成自己的文件。
@@ -16,7 +18,7 @@ plcidf -C "$demo/local" check --json
 
 `--output` 写入新的 `.st` 文件，保留程序名、变量名、变量作用域和已有任务。指定 `--program-name` 可显式替换程序名及其实例绑定。`--new-project` 创建新的 `open-linux` 项目，按本地契约使用 `MAIN`。不会覆盖已有目标。检查通过仅说明工程契约成立。
 
-- XML 缺少任务时，生成 `Config0 / Res0 / scan / instance0`，优先级为 0，默认周期 20 ms。可用 `--cycle-ms` 指定 1 至 1000 ms。SDK 的 [ST 导出](ST_TO_LADDER.md) 仅导出程序体，原周期可在同目录 `ladder.json` 的 `source_cycle_ms` 中查阅。
+- XML 缺少任务时，生成 `Config0 / Res0 / scan / instance0`，优先级为 0，默认周期 20 ms。可用 `--cycle-ms` 指定 1 至 1000 ms。SDK 的[布尔模式导出](ST_TO_LADDER.md)仅导出程序体，原周期可在同目录 `ladder.json` 的 `source_cycle_ms` 中查阅。`--typed` 可在 XML 中保留原任务。
 - 已有任务必须是单配置、单资源、单周期任务、单程序实例，且绑定正确。周期须为整毫秒的 IEC 常量，例如 `T#50ms` 或 `T#0.05s`。显式指定的周期与 XML 冲突时拒绝导入。
 - `--new-project` 或显式 `--program-name MAIN` 使用本地标准任务名称和优先级 0，保留原周期。报告的 `original_name` 和 `original_task` 记录导入前信息，`task_defaulted` 表示原文件缺少任务，`task_adapted` 表示已有任务的名称或优先级经过适配。
 - 本地项目把 `inputVars` 和 `outputVars` 作为内存信号。没有地址的 `localVars` 仍保留为内部变量。创建项目还需满足本地信号数量和类型限制。

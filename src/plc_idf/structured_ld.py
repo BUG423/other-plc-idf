@@ -11,7 +11,7 @@ from __future__ import annotations
 from bisect import bisect_left
 import json
 
-from .edit_model import _Editor, _LIMIT
+from .edit_model import _DECLARATIONS, _Editor, _LIMIT
 from .ladder import LadderError
 from .open_contract import structural_st_text
 from .watch_logic import _Model, _Unsupported
@@ -92,6 +92,19 @@ def _parse(source):
     except (_Unsupported, LadderError, RecursionError):
         raise ValueError("无法确认 ST 控制结构或语句边界，请检查源文件。") from None
     _check(model.networks, "需要至少一个可定位的 ST 网络。")
+    # Opaque vendor calls may bypass expression parsing. Their delimiters
+    # must still close in this statement, including inside a dynamic index.
+    body = source[model.body:model.position(model.last)]
+    stack = []
+    for word in _Model(body, dynamic=False).words:
+        _check(word not in _DECLARATIONS and word not in ("{", "}"), "程序体不能包含声明或指令。")
+        if word in ("(", "["):
+            stack.append(")" if word == "(" else "]")
+        elif word in (")", "]"):
+            _check(stack and stack.pop() == word, "语句括号不匹配。")
+        elif word == ";":
+            _check(not stack, "语句括号未闭合。")
+    _check(not stack)
     # Do not let another executable program hide in a declaration/format field.
     if model.first:
         offset = 0
@@ -134,6 +147,8 @@ def export_graph(source: str) -> dict:
         parent = None
         for region in row["controls"]:
             kind, origin = region["kind"], region["start"]
+            _check(not any(f.get("opaque") for f in region["fields"]),
+                   "控制表达式超出原生图的可验证范围。")
             fields = [(f["key"], f["start"], f["end"]) for f in region["fields"]
                       if not f.get("implicit")]
             if kind == "CASE":
@@ -154,6 +169,8 @@ def export_graph(source: str) -> dict:
         else:
             node["target"] = model.tokens[bisect_left(starts, start)].group()
             if kind == "block":
+                _check(all(model.writable(v) and not model._counter(row, v)
+                           for v in row["outputs"].values()), "功能块映射目标不可写。")
                 node.update(block=row["block"], order=[], positional=row["positional"],
                             pins={}, outputs={})
                 for key, (a, b) in sorted(row["pin_ranges"].items(), key=lambda pair: pair[1][0]):

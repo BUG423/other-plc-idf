@@ -7,12 +7,15 @@ PLC-IDF 是可供独立应用引用的公共开发框架。设备协议、业务
 | 1 | [快速上手](../README.md#-快速上手) | 安装、创建项目、运行 ST 验收 |
 | 2 | [架构与项目规范](architecture.md) | 目录布局、SDK 引用、项目清单、适配器接口 |
 | 3 | [实时监视与回放](usage/WATCH.md) | 图形与源码联动、扫描值、采样契约和设备适配器 |
-| 4 | [ST → 梯形图](usage/ST_TO_LADDER.md) | 组合逻辑、顺序线圈、图形导出与当前限制 |
+| 4 | [ST → 梯形图](usage/ST_TO_LADDER.md) | 布尔网络、数值运算、功能块与交换格式 |
 | 5 | [双向编辑](usage/EDIT.md) | 图文同步、拖放、保存、草稿验证与重启本地实例 |
 | 6 | [复合变量和执行轨迹](usage/TRACE.md) | 接口类型、已执行语句、容量和证据范围 |
 | 7 | [梯形图 → ST](usage/LD_IMPORT.md) | PLCopen XML 导入与内存项目 |
 | 8 | [编辑模型](usage/EDIT_MODEL.md) | 编辑范围和 Python API |
-| 9 | [协作规范](../AGENTS.md) | 业务边界、交付、设备状态与单文件记录规则 |
+| 9 | [结构化梯形图](usage/STRUCTURED_LD.md) | 网络、分支、循环、跳转与 ST 重建 |
+| 10 | [实例选择](usage/EDIT_UNITS.md) | 共享定义编辑和各实例独立状态 |
+| 11 | [图形表达式](usage/WATCH_EXPRESSIONS.md) | 动态下标、类型和读值范围 |
+| 12 | [协作规范](../AGENTS.md) | 业务边界、交付、设备状态与单文件记录规则 |
 
 命令自带帮助，可从 `plcidf --help`、`plcidf build --help`、`plcidf model inspect --help` 进入。公开示例位于 [examples/open_linux](../examples/open_linux)。
 

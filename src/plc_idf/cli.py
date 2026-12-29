@@ -123,7 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = commands.add_parser("model", help="Inspect an explicit SLX ZIP without MATLAB")
     configure_parser(p)
     p.set_defaults(handler=_cmd_model)
-    p = commands.add_parser("ladder", help="Exchange supported ST and PLCopen LD")
+    p = commands.add_parser("ladder", help="Exchange ST with PLCopen XML or PLC-IDF structured LD")
     actions = p.add_subparsers(dest="ladder_action", required=True)
     action = actions.add_parser("import", help="Convert LD XML or structured .ld.json to a new ST file")
     action.add_argument("source", type=Path)

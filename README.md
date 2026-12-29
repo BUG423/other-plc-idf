@@ -40,11 +40,11 @@ flowchart LR
 | 本地 ST 执行 | 固定版本 MatIEC 编译器，Linux / macOS 原生扫描运行时 |
 | 需求验收 | `verify` 编译并执行逐扫描输入与预期输出场景 |
 | 目标扩展 | schema3 项目适配器提供设备自己的构建、下装和监控实现 |
-| 双向编辑 | ST 与梯形图共用草稿，支持触点、线圈、功能块引脚、变量拖放、网络排序和临时编译验证 |
-| 只读监视 | 实时接口、数组与结构体成员、嵌套功能块引脚、逐帧回放和时序图 |
+| 双向编辑 | ST 与梯形图共用草稿，可改触点、线圈、引脚、计算式、分支、循环和跳转，按原场景逐扫描对比接口值 |
+| 只读监视 | 实时接口、数组与结构体成员、嵌套功能块实例、未知值筛选、逐帧回放和时序图 |
 | 执行轨迹 | 本地编译可开启 `--trace`，按执行顺序查看支持的赋值与调用返回值 |
-| 图形导入 | 从受支持的 PLCopen XML 梯形图生成 ST 文件或独立本机项目 |
-| 图形导出 | 布尔 ST 可导出 SVG、PLCopen XML 和 JSON，扩展模式支持自锁、级联和置位复位 |
+| PLCopen 交换 | 在支持范围内双向转换 XML 和 ST，覆盖布尔、数值、定时器、计数器、标准函数与周期任务 |
+| 结构化梯形图 | 用 PLC-IDF JSON 保存网络、嵌套控制结构、声明和注释，重新导入生成 ST |
 | 模型读取 | 无需 MATLAB，静态检查 SLX 结构并提取其中的函数文本 |
 
 控制应用的核心流程保持为 **读取数据 → 按指定控制策略处理 → 写回结果**。USB 监控是旁路功能，正常控制与通信恢复由 PLC 应用自主完成。SDK 不替应用添加控制策略。协作与交付规则见 [AGENTS.md](AGENTS.md)。
@@ -85,6 +85,13 @@ plcidf -C projects/logic_lab edit --verify --trace
 打开终端网址，点击触点切换常开常闭，或拖入其他变量。直接修改 ST 时，右侧梯形图自动更新。点击“验证草稿”可在临时工程内按原需求复验。保存只写工程 ST，不向 PLC 下装。
 
 ![电机控制的 ST 和梯形图双向编辑](docs/assets/motor-edit.png)
+
+试试[装箱示例](docs/usage/EDIT.md#观察一次扫描内的三次累加)。点第 45 行可查看同一扫描内总重从 120 g 到 350 g、再到 700 g 的三次写入。在图上把 `FOR` 的终止值改为 2，ST 自动更新。点击“对比已保存版”定位第一处输出差异。
+
+```bash
+plcidf init projects/structured_lab --template structured
+plcidf -C projects/structured_lab edit --verify --trace
+```
 
 要实时查看持续变化的数值，使用计数器示例。编辑时保留原版本采样，保存后可显式切换到新本机实例。已有实例使用 `edit --run-id "$RUN_ID"`。详见[编辑与实时运行](docs/usage/EDIT.md)。
 
@@ -152,7 +159,7 @@ plcidf ladder export examples/open_linux/boolean_ladder/main.st \
 plcidf model inspect /path/to/model.slx --json
 ```
 
-默认导出组合布尔逻辑。加 `--extended` 可转换异或、顺序线圈、自锁与部分条件赋值。定时器、计数器和模拟量可在 `watch` 观察，离线 XML 仍限于支持的布尔逻辑。厂商软件导入和设备编译须单独验证，详见 [ST → 梯形图](docs/usage/ST_TO_LADDER.md)。SLX 读取只分析文件结构和源码，不执行仿真。
+默认导出组合布尔逻辑。`--extended` 支持异或、顺序线圈、自锁与部分条件赋值。`--typed` 生成带数值运算、标准块和任务的 PLCopen XML。涉及数组、动态循环或提前退出时，使用 `--structured` 生成 [PLC-IDF 结构化梯形图](docs/usage/STRUCTURED_LD.md)。厂商软件导入和设备编译须单独验证，详见 [ST → 梯形图](docs/usage/ST_TO_LADDER.md)。SLX 读取只分析文件结构和源码，不执行仿真。
 
 ## 🧪 测试
 
@@ -185,6 +192,8 @@ docs/             架构、使用说明和能力边界
 | [文档入口](docs/README.md) | 阅读顺序与接口导航 |
 | [架构与项目规范](docs/architecture.md) | SDK / 应用分离、schema3、适配器和完整命令流程 |
 | [双向编辑](docs/usage/EDIT.md) | 改图、改 ST、导入、草稿验收与实时切换 |
+| [结构化梯形图](docs/usage/STRUCTURED_LD.md) | 交换嵌套控制结构、网络与原始声明 |
+| [按实例查看和编辑](docs/usage/EDIT_UNITS.md) | 区分实例状态与共享的功能块定义 |
 | [复合变量及执行轨迹](docs/usage/TRACE.md) | 数组、结构体、嵌套实例和执行顺序 |
 | [梯形图 → ST](docs/usage/LD_IMPORT.md) | PLCopen 导入与离线地址转换 |
 | [实时监视与回放](docs/usage/WATCH.md) | 变量、功能块、通路、离线演示与设备接入 |

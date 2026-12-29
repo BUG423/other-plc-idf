@@ -46,7 +46,7 @@ function createEditor() {
     $("verify").disabled=locked || busy || !revision;
     $("compare").disabled=locked || busy || !revision || !synced();
     $("compare").textContent=changed()?"对比已保存版":"校验 LD 往返";
-    $("compare").title=changed()?"逐扫描对比已保存 ST 与当前草稿的接口值":"将 ST 导出为 PLCopen LD 并重新导入，对比两份程序的每次扫描";
+    $("compare").title=changed()?"逐扫描对比已保存 ST 与当前草稿的接口值":"将 ST 按所选梯形图格式导出并重新导入，逐扫描对比两份程序的接口值";
     $("xmlout").disabled=locked || !synced();
     $("ldFormat").disabled=locked || busy;
     $("unitPick").disabled=locked || !synced();

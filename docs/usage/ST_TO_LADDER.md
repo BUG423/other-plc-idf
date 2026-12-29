@@ -14,6 +14,17 @@ plcidf ladder export examples/open_linux/boolean_ladder/main.st \
 - `program.ld.xml` 使用 PLCopen TC6 2.01 命名空间，记录程序变量、初值、触点、线圈、位置和连接关系。
 - `ladder.json` 记录程序名、源码文本的 SHA-256、变量和每条网络的通路。一个通路内的触点串联，多条通路并联。`[]` 表示永不导通，`[[]]` 表示无条件导通。
 
+## 交换嵌套控制结构与动态循环
+
+```bash
+demo="$(mktemp -d)"
+plcidf ladder export examples/open_linux/structured/main.st --structured --output-dir "$demo/ld" --json
+plcidf ladder import "$demo/ld/program.ld.json" --output "$demo/restored.st" --json
+cmp examples/open_linux/structured/main.st "$demo/restored.st"
+```
+
+`--structured` 只生成一个 [PLC-IDF 结构化 LD 文件](STRUCTURED_LD.md)。它把网络、控制字段和顺序分别记录，保留嵌套循环及跳转。CLI 读入时去除可选的 UTF-8 BOM，并将换行规范为 LF。导出会检查重建的 ST 文本是否与规范化后的原文一致。要查看图形和逐扫描核对输入输出，使用[双向编辑器](EDIT.md)。
+
 ## 带数据类型、标准块和任务的交换
 
 ```bash
@@ -22,7 +33,7 @@ plcidf ladder export examples/open_linux/motor/main.st --typed --output-dir "$de
 plcidf ladder import "$demo/ld/program.ld.xml" --output "$demo/back.st" --json
 ```
 
-`--typed` 读一个完整 PROGRAM，输出独立 XML、连线示意 SVG 和 `plcidf.ladder.typed.v1` 清单。涉及任务时保留周期、优先级、程序实例和绑定。导出前自动按 [LD 导入约定](LD_IMPORT.md) 重新解析 XML，检查类型、依赖和执行顺序。该检查不执行代码。默认与 `--extended` 继续使用下文的布尔转换器，三个模式互斥。
+`--typed` 读一个完整 PROGRAM，输出独立 XML、连线示意 SVG 和 `plcidf.ladder.typed.v1` 清单。涉及任务时保留周期、优先级、程序实例和绑定。导出前自动按 [LD 导入约定](LD_IMPORT.md) 重新解析 XML，检查类型、依赖和执行顺序。该检查不执行代码。默认模式使用下文的布尔转换器。`--extended`、`--typed`、`--structured` 三个选项互斥。
 
 - 支持 BOOL、INT、DINT、UINT、UDINT、REAL、TIME 的 VAR、VAR_INPUT、VAR_OUTPUT、单值初值、常闭触点、线圈和置位复位。仅给 ST 文件时，VAR 保持为内部变量。编辑器导出还使用本地清单所声明的输入输出方向。
 - 支持导入器列出的标准函数和功能块，使用有序的真实数据连线。实例需要在读取其输出前无条件调用一次，显式列出所有输入，至少一个输出有消费者。支持输出映射。数值类型转换要显式写出。中缀除法和 MOD 限制为非零整数字面量除数。

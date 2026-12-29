@@ -152,7 +152,7 @@ plcidf -C /tmp/counter_demo stop --run-id "$RUN_ID" --json
 
 `plcidf watch` 将当前项目的 ST、逻辑网络和观测数据绑定到同一运行版本。`--run-id` 使用本地 `monitor`，`--verify` 编译执行场景，`--replay` 校验已有证据。schema3 项目仅在 `--execute` 时调用 `monitor`。网页只读采样缓存，浏览器不参与控制。采集范围与接入方式见[实时监视与回放](usage/WATCH.md)。
 
-`plcidf ladder export` 默认转换组合布尔逻辑，`--extended` 支持有序布尔赋值、自锁、置位与复位等。输出 SVG、PLCopen XML 和 JSON，未支持的语义明确拒绝。能力范围及输出文件见 [ST → 梯形图](usage/ST_TO_LADDER.md)。厂商工具导入、编译和下装均需单独验收。
+`plcidf ladder export` 默认转换组合布尔逻辑，`--extended` 支持有序布尔赋值、自锁、置位与复位，`--typed` 增加类型化运算、标准块和周期任务。这三种模式输出 SVG、PLCopen XML 和 JSON。`--structured` 单独输出 [PLC-IDF 结构化图](usage/STRUCTURED_LD.md)，按原顺序保留嵌套分支和循环，并检查从图重建的 ST。各模式的能力见 [ST → 梯形图](usage/ST_TO_LADDER.md)。厂商工具导入、编译和下装均需单独验收。
 
 `plcidf model inspect` 静态解析指定 SLX 的 ZIP/XML、函数文本和引用结构，不安装或启动 MATLAB，也不执行模型回调。需要执行或重建的复杂模型关系会保留为未解析项。
 
@@ -172,4 +172,6 @@ plcidf -C /tmp/counter_demo stop --run-id "$RUN_ID" --json
 
 `plcidf edit` 将 ST 保留为唯一工程源文件。图形操作提交网络和触点位置及草稿摘要，服务重新解析后只修改对应源码区间。编辑服务只允许保存到启动时选定的 ST，使用原始字节摘要检查外部修改。`watch` 始终只有只读页面与采样缓存。
 
-`edit --verify` 允许从清单和原始场景构建临时工程。`edit --live` 仅重启自己创建的本机实例。已有运行或设备适配器均不接受页面启停请求。不具备设备源码对应关系时，使用 `watch --interfaces` 单独显示接口数据。参见[双向编辑](usage/EDIT.md)、[执行轨迹](usage/TRACE.md)和[梯形图导入](usage/LD_IMPORT.md)。
+`edit --verify` 使用工程清单和原始场景，在不同临时目录编译两版程序。对比过程检查场景摘要、任务周期、声明接口和扫描序列，再核对每帧读值。比较对象可以是已保存版与当前草稿，也可以是原程序与梯形图重建程序。结果仅覆盖该组输入和初态。
+
+`edit --live` 仅重启自己创建的本机实例。已有运行或设备适配器均不接受页面启停请求。不具备设备源码对应关系时，使用 `watch --interfaces` 单独显示接口数据。参见[双向编辑](usage/EDIT.md)、[执行轨迹](usage/TRACE.md)和[梯形图导入](usage/LD_IMPORT.md)。
