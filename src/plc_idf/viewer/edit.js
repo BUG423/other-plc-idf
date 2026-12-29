@@ -67,9 +67,30 @@ function createEditor() {
     $("highlight").scrollLeft=input.scrollLeft;
     $("numbers").scrollTop=$("highlight").scrollTop=input.scrollTop;
   }
+  // Show the selected line's scan-end values outside the editable text.
+  // A partial draft cannot inherit readings or pin layouts from an old build.
+  let cursorLine=1;
+  function watchLine() {
+    const strip=$("linewatch");
+    const refs=synced() ? model.references[cursorLine-1] || [] : [];
+    const bound=same();
+    const names=new Set(refs.flatMap(ref=>{
+      const matches=bound?keysFor(ref):[];
+      return matches.length?matches:[ref];
+    }));
+    const caption=bound?"扫描末值":data.mode==="offline"?"未采样":"未绑定";
+    const html='<b>L'+cursorLine+' · '+caption+'</b>'+[...names].map(key=>{
+      const v=bound?value(key):null;
+      return `<span class="value ${tone(v)}">${esc(key)} = ${esc(text(v,key))}</span>`;
+    }).join("");
+    strip.hidden=!names.size;
+    if (strip.innerHTML!==html) strip.innerHTML=html;
+  }
   function position() {
     const before=input.value.slice(0,input.selectionStart), at=before.split("\n").length;
     $("position").textContent="Ln "+at+" · Col "+(before.length-before.lastIndexOf("\n"));
+    if (cursorLine!==at) {cursorLine=at; $("linewatch").scrollLeft=$("linewatch").scrollTop=0;}
+    watchLine();
     return at;
   }
   function toSource(focus=false) {
@@ -84,7 +105,7 @@ function createEditor() {
   function choose(id, fromSource=false, slot=null, pinName="") {
     if (!synced() || !model.networks[id]) return;
     active=id; path=slot?.path??0; contactIndex=slot?.contact??0; pin=pinName;
-    decorate(); controls(); paint(true,fromSource);
+    decorate(); controls(); paint(true,fromSource,false);
     if (!fromSource) toSource();
   }
   function fromCursor() {
@@ -124,14 +145,16 @@ function createEditor() {
     props.innerHTML=`<span class="focus">${esc(name)}</span><div class="edit-tools">${tools.join("")}</div>`+
       (n.editable?"":'<span class="desc">此语句保留 ST，请在源码中修改。</span>');
   }
-  function paint(visible,locate=false) {
+  function paint(visible,locate=false,followSelection=true) {
     $("studio").hidden=!visible;
-    if (!visible || dragging) return;
+    if (!visible) return;
+    watchLine();
+    if (dragging) return;
     state();
     if (!synced()) {
       graph.innerHTML='<p class="empty">正在同步 ST…</p>'; props.textContent="";return;
     }
-    if (locate && selected) {
+    if (locate && followSelection && selected) {
       const match=model.networks.find(n=>n.target===selected || n.paths.flat().some(c=>c.variable===selected) ||
         (n.target && related(selected,n.target)));
       if (match && active!==match.id) {active=match.id; path=contactIndex=0;pin="";decorate();controls();toSource();}

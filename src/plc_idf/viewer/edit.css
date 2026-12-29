@@ -39,6 +39,9 @@
 #draft {color:transparent; caret-color:#085dba; -webkit-text-fill-color:transparent}
 #draft::selection {background:#4092fd40}
 #inputwrap:focus-within {box-shadow:inset 0 0 0 1px #a8cbf8}
+#linewatch {display:flex; align-items:baseline; flex-wrap:wrap; flex:none; gap:5px; padding:7px 10px; max-height:26%; overflow:auto; background:#f8fafc; border-top:1px solid var(--border); font:12px/1.7 var(--mono); color:var(--muted)}
+#linewatch .value {max-width:100%; text-align:left}
+#linewatch b {color:#154878; white-space:nowrap}
 #draftgraph {min-height:0; flex:1; overflow:auto; scrollbar-width:thin; background:radial-gradient(#dae4eb .8px,transparent .9px) 0 0/16px 16px}
 #draftgraph .network {border-left:3px solid transparent; cursor:pointer; position:relative}
 #draftgraph .idx {flex-basis:45px; gap:4px}
@@ -76,6 +79,8 @@
   .toolbar {gap:3px}
 }
 @media(max-width:940px) {
+  #linewatch {flex-wrap:nowrap; white-space:nowrap; padding:3px 7px; max-height:none}
+  #linewatch .value {max-width:none}
   #panes {grid-template-columns:minmax(0,1fr); grid-template-rows:42% minmax(0,1fr)}
   #divider {display:none}
   .panehead {height:31px; border-top:1px solid var(--border)}

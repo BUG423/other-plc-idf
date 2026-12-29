@@ -59,9 +59,20 @@ async function checkDraft(page, sourceFile) {
   const rung = page.locator('#draftgraph [data-id="5"]');
   const draft = page.locator("#draft");
   const ready = () => rung.locator("[data-contact]").first().waitFor({ state: "attached" });
+  const line = page.locator("#linewatch");
+  await page.click('.point[data-key="FAULTED"]');
+  await page.click('#numbers [data-line="25"]');
+  assert.equal(await page.locator("#draftgraph .chosen").getAttribute("data-id"), "4");
+  await page.click("#next");
+  await page.click("#next");
+  assert.match(await line.innerText(), /STARTUP_DELAY.ET = 40 ms/);
+  await page.click("#next");
+  assert.match(await line.innerText(), /STARTUP_DELAY.Q = 1/);
   await rung.locator('[data-contact="1"]').click();
+  assert.match(await line.innerText(), /MOTOR = 1/);
   await page.click('[data-op="toggle"]');
   await page.waitForFunction(() => document.getElementById("draft").value.includes("MOTOR := requested AND NOT startup_delay.Q;"));
+  assert.match(await line.innerText(), /MOTOR = 未知/);
   await page.click("#undo");
   await ready();
   assert.equal(await draft.inputValue(), source);
@@ -105,12 +116,15 @@ async function checkLive(page, receipt) {
   await old.waitForFunction(() => document.getElementById("draft").value.includes("+ 3;"));
   const point = '.point[data-key="COUNTER"] .value';
   assert.equal(await old.locator(point).innerText(), "未知");
+  await page.click('#numbers [data-line="7"]');
   await page.click("#play");
   const scan = Number((await page.locator("#scan").innerText()).slice(1));
   assert.equal(Number(await page.locator(point).innerText()), scan * 3);
+  assert.equal(await page.locator("#linewatch .value").innerText(), "COUNTER = "+scan*3);
   await page.click("#play");
   await page.context().setOffline(true);
   await page.waitForFunction(sel => document.querySelector(sel).textContent === "未知", point);
+  assert.equal(await page.locator("#linewatch .value").innerText(), "COUNTER = 未知");
   await page.context().setOffline(false);
   await page.waitForFunction(active);
 }
