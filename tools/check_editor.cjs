@@ -215,9 +215,32 @@ async function checkControl(page) {
   await page.waitForFunction(()=>document.getElementById("draft").value.includes("SEL(REVERSE, A_G, C_G)"));
   await page.click("#undo");
   await page.waitForFunction(s=>document.getElementById("draft").value===s,source);
+  // Hold the imported graph response. Before it arrives, the prior draft
+  // and all its networks must remain visible, even immediately after undo.
+  let release, started;
+  const pendingGraph=new Promise(resolve=>{started=resolve;});
+  const gate=new Promise(resolve=>{release=resolve;});
+  const delayAnalysis=async route=>{
+    const body=route.request().postDataJSON();
+    if (body.action==="analyze" && body.source.includes("IF ((MODE = 1)")) {
+      started();
+      await gate;
+    }
+    await route.continue();
+  };
+  await page.route("**/draft",delayAnalysis);
   page.once("dialog",dialog=>dialog.accept());
   await page.locator("#xml").setInputFiles({name:"program.ld.xml",mimeType:"application/xml",buffer:readFileSync(file)});
+  let timer;
+  try {
+    await Promise.race([pendingGraph,new Promise((_,reject)=>{
+      timer=setTimeout(()=>reject(Error("No imported graph request")),10000);
+    })]);
+    assert.equal(await draft.inputValue(),source);
+    assert.equal(await page.locator("#draftgraph .network").count(),22);
+  } finally {clearTimeout(timer);release();}
   await page.waitForFunction(()=>document.getElementById("draft").value.includes("IF ((MODE = 1)"));
+  await page.unroute("**/draft",delayAnalysis);
   assert.equal(await page.locator("#draftgraph .network").count(),22);
 }
 

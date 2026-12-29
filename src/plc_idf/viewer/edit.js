@@ -739,6 +739,9 @@ function createEditor() {
       const map_io=!native && data.target==="open-linux" && /\baddress\s*=/i.test(xml)
         && confirm("文件含地址。将支持的 BOOL 地址改为本地内存变量？不保留物理绑定。");
       const result=await call("import",native?{graph:xml,format:"structured"}:{xml,map_io});
+      // Publish the new text and its actual network selection together.
+      // A user may still type into either buffer during network analysis.
+      const answer=await call("analyze",{source:result.source,unit:""});
       if (before!==input.value || beforeVersion!==version || xmlPending)
         return note("草稿已改变，请重新导入。",true);
       const mapped=Object.keys(result.memory_mappings||{}).length;
@@ -746,7 +749,7 @@ function createEditor() {
       if (!confirm(`导入 ${result.networks} 个网络到当前草稿？${details}工程的接口清单不会自动更改，可撤销。`)) return;
       remember(input.value);active=0;unit="";
       xmlSource=null;
-      $("ldFormat").value=native?"structured":"plcopen";draft(result.source);
+      $("ldFormat").value=native?"structured":"plcopen";draft(answer.source,answer,0);
       note("已导入草稿。请核对接口与任务设置，保存前不会替换工程文件。");
     } catch(e) {problem(e);}
   };
