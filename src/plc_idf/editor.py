@@ -1,8 +1,8 @@
 """Project-local ST editor with a fixed source path and revision checks.
 
 Analysis and XML conversion are pure draft operations. Only an explicit save
-replaces the selected source. Only edit --verify enables local scenario runs
-in a temporary project. An edit --live session may restart its own local
+replaces the selected source. With --verify, drafts run in a temporary
+memory-only project. A local dev or edit --live session may restart its own
 program after an explicit request. No HTTP operation accepts a path, command, monitor
 options, device operation or deployment destination.
 """
@@ -18,8 +18,7 @@ import tempfile
 import threading
 
 from . import verification as vr
-from .open_project import MAX_SOURCE_BYTES, MATIEC_COMMIT, check_open_project
-from .open_contract import validate_signals
+from .open_project import MAX_SOURCE_BYTES, check_open_project, memory_manifest
 from .watch_server import _encode, _Feed, _page, _server
 
 MAX_XML = 4 * 1024 * 1024
@@ -102,7 +101,6 @@ def import_file(args):
     """
     from .plcopen_jumps import has_jumps
     from .plcopen_vendor import catalog_hash, load_vendor, vendor_scope
-    from .targets import get_profile
     project = args.new_project
     portable = getattr(args, "portable", False)
     vendor = getattr(args, "vendor", None)
@@ -141,13 +139,8 @@ def import_file(args):
     if project:
         if project.is_symlink() or project.exists():
             raise FileExistsError("choose a new project directory")
-        signals = validate_signals({key: parsed[key] for key in ("inputs", "outputs")})
-        manifest = {"schema_version": 2, "profile_id": "open-linux", "source": "main.st",
-                    "name": parsed["name"], "compile_target": get_profile("open-linux").as_dict()["compile_target"],
-                    "toolchain": {"matiec_commit": MATIEC_COMMIT}, "signals": signals,
-                    "task": {"program": "MAIN", "configuration": "Config0", "resource": "Res0",
-                             "name": "scan", "instance": "instance0", "cycle_ms": parsed["cycle_ms"]},
-                    "io": {"provider": "memory-only", "bindings": {}}, "observables": signals["outputs"]}
+        signals = {key: parsed[key] for key in ("inputs", "outputs")}
+        manifest = memory_manifest(parsed["name"], parsed["cycle_ms"], signals)
         with tempfile.TemporaryDirectory(dir=project.parent, prefix=".ld-") as folder:
             staged = Path(folder) / "imported"
             staged.mkdir()
@@ -184,7 +177,7 @@ def _with_catalog(method):
 
 
 class Document:
-    """Bind a checked manifest's existing ST file, with no path overrides."""
+    """Bind one checked ST file. The optional backend is for local replay only."""
 
     def __init__(self, root, manifest, backend=None, *, trace=False, timeout=5):
         from .plcopen_vendor import project_catalog, catalog_hash
@@ -254,18 +247,33 @@ class Document:
             return {"revision": vr._sha(raw), "status": "saved", "deployed": False}
 
     def verify(self, text):
-        """Compile an isolated local copy against the project's actual scenarios."""
+        """Replay normalized ST against the project's scenarios in temporary storage.
+
+        Return verified local frames and assertion counts. Fail on incompatible
+        signals, source, toolchain or changed inputs. For external applications
+        only the ST text, scalar contract, cycle and scenarios participate.
+        This never executes the project adapter or changes device bindings.
+        """
         from .backends.open_linux import OpenLinuxBackend
         from .watch import _project, _replay
         if self.backend is None:
-            raise ValueError("仅 edit --verify 可运行本地草稿场景")
+            raise ValueError("请使用 dev --verify 打开本机草稿回放。")
         if not self.running.acquire(blocking=False):
             raise Conflict("当前项目正在验证，请稍后再试")
         try:
             with tempfile.TemporaryDirectory(prefix="plcidf-draft-") as folder:
                 root = Path(folder)
-                manifest = _stage(root, self.manifest, text)
+                local = self.manifest
+                external = local["schema_version"] == 3
+                if external:
+                    task = local.get("task")
+                    if not isinstance(task, dict) or not local.get("signals"):
+                        raise ValueError("设备工程本机回放需要 task.cycle_ms、signals 和 scenarios.json。")
+                    local = memory_manifest("MemoryPreview", task.get("cycle_ms"), local["signals"])
+                manifest = _stage(root, local, text)
                 cases = self.root / "scenarios.json"
+                if not cases.is_file():
+                    raise ValueError("本机回放需要工程根目录中的 scenarios.json。可用 dev --offline 离线编辑。")
                 if cases.resolve() != cases:
                     raise ValueError("场景文件不能经过符号链接")
                 self.read()
@@ -278,6 +286,8 @@ class Document:
                     raise ValueError(detail.replace(str(root), ".")[:1200])
                 data = _project(root, manifest, "replay")
                 _replay(data, report, backend, manifest)
+                if external:
+                    data.update(project=self.manifest["name"], application_target=self.manifest["target"]["id"])
                 self.read()
                 if cases.resolve() != cases or scenario_data != vr._read(cases, vr.MAX_SCENARIO_BYTES):
                     raise Conflict("验收场景已变化，请重新验证")
@@ -372,8 +382,8 @@ class Document:
                 return {"graph": _structured_text(source)}
             return self._exchange(source)
         if action == "compare":
-            if self.backend is None or self.manifest["schema_version"] != 2:
-                raise ValueError("仅 edit --verify 可对比本地场景")
+            if self.backend is None:
+                raise ValueError("请使用 dev --verify 打开本机回放后再对比场景。")
             return self.compare(source, body.get("revision"), roundtrip=body.get("roundtrip") is True,
                                 structured=body.get("format") == "structured")
         unit = body.get("unit", "")
@@ -514,6 +524,12 @@ def serve_editor(root, manifest, backend, data, reader, args):
     config = {"name": document.path.name, "verify": args.verify, "trace": args.trace, "live": local}
     if data.get("vendor_catalog_sha256") != document.catalog_id:
         raise Conflict("指令声明在启动期间变化，请重新打开")
+    if args.verify and manifest["schema_version"] == 3:
+        preview = document.verify(document.initial["source"])
+        if document.initial != document.read():
+            raise Conflict("ST changed during memory replay, reload the project")
+        data = preview["view"]
+        data["interval_ms"] = args.sample_ms
     if document.catalog:
         config.update(vendor_catalog_sha256=document.catalog_id, vendor_execution_verified=False,
                       vendor_count=len(document.catalog))
@@ -573,6 +589,10 @@ def serve_editor(root, manifest, backend, data, reader, args):
             if local:
                 receipt.update(run_id=data["run_id"], source_sha256=data["source_sha256"],
                                build_hash=data.get("build_hash"), cycle_ms=data["cycle_ms"])
+            if data.get("application_target"):
+                receipt.update(application_target=data["application_target"], memory_only=True,
+                               adapter_executed=False, summary=preview["summary"],
+                               source_sha256=data["source_sha256"], build_hash=data["build_hash"])
             mode = {"live": "本机运行", "replay": "场景回放", "offline": "离线编辑", "adapter": "适配器监视"}
             print(_encode(receipt) if args.json else
                   f"PLC-IDF · {data['target']} · {mode[data['mode']]}   {url}   (Ctrl+C 关闭)", flush=True)

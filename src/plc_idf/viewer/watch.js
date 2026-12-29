@@ -643,6 +643,7 @@ $("details").onclick = ()=>{
     "源码 SHA-256":data.source_sha256,"构建":data.build_hash,"程序":data.program_hash,"可执行文件":data.binary_sha256};
   if (replay) Object.assign(rows,{"报告创建时间":data.created_at,"场景 SHA-256":data.scenarios_sha256});
   if (data.vendor_catalog_sha256) rows["厂商接口声明 SHA-256（未验证执行）"]=data.vendor_catalog_sha256;
+  if (data.application_target) rows["工程目标（未连接）"]=data.application_target;
   $("info").innerHTML = "<dl>"+Object.entries(rows).map(([k,v])=>`<dt>${k}</dt><dd>${esc(v||"未知")}</dd>`).join("")+
     "</dl>线圈和引脚显示采样值。通路由扫描末值推导，不能证明某条语句实际执行。"+
     (data.trace_sites?.length ? "执行轨迹仅涵盖已插桩语句。" : "")+
@@ -710,7 +711,7 @@ async function poll() {
 
 $("project").textContent = data.project;
 const locationName=data.mode==="adapter"?"外部":data.mode==="offline"?"离线":"本机";
-$("origin").textContent=locationName+" · "+data.target;
+$("origin").textContent=data.application_target?"本机模拟 · "+data.application_target+" 未连接":locationName+" · "+data.target;
 $("origin").title=$("origin").textContent;
 document.title = data.project+" · PLC-IDF 逻辑监视";
 $("scenario").hidden = !replay;

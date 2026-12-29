@@ -64,6 +64,32 @@ def _json_object(pairs):
     return obj
 
 
+def memory_manifest(project_name: str, cycle_ms: int, signals: dict | None = None) -> dict:
+    """Return the fixed local MAIN task configuration without writing files.
+
+    cycle_ms is an integer period (1..1000 ms). Invalid names, periods and
+    signal contracts raise ValueError. None selects the legacy counter only.
+    Never inherit device addresses, adapters or vendor project settings.
+    """
+    if not isinstance(project_name, str) or not NAME.fullmatch(project_name):
+        raise ValueError("invalid local project name")
+    if type(cycle_ms) is not int or not 1 <= cycle_ms <= 1000:
+        raise ValueError("open-linux cycle_ms must be an integer in 1..1000")
+    manifest = {
+        "schema_version": 2, "name": project_name, "profile_id": "open-linux",
+        "compile_target": get_profile("open-linux").as_dict()["compile_target"],
+        "source": "main.st", "toolchain": {"matiec_commit": MATIEC_COMMIT},
+        "task": {"program": "MAIN", "configuration": "Config0", "resource": "Res0",
+                 "name": "scan", "instance": "instance0", "cycle_ms": cycle_ms},
+        "io": {"provider": "memory-only", "bindings": {}},
+        "observables": {"COUNTER": "DINT", "HEARTBEAT": "BOOL"},
+    }
+    if signals is not None:
+        manifest["signals"] = validate_signals(signals)
+        manifest["observables"] = dict(manifest["signals"]["outputs"])
+    return manifest
+
+
 def create_open_project(path: str | Path, *, name: str | None = None,
                         cycle_ms: int = 20, template: str = "counter") -> OpenProjectCheck:
     """Create a memory-only local project in an empty or new directory.
@@ -86,15 +112,7 @@ def create_open_project(path: str | Path, *, name: str | None = None,
     assets = Path(__file__).resolve().parents[2]
     source_asset = runtime_asset(assets, f"examples/open_linux/{template}/main.st")
     source = source_asset.read_text(encoding="utf-8").replace("T#20ms", f"T#{cycle_ms}ms")
-    manifest = {
-        "schema_version": 2, "name": project_name, "profile_id": "open-linux",
-        "compile_target": get_profile("open-linux").as_dict()["compile_target"],
-        "source": "main.st", "toolchain": {"matiec_commit": MATIEC_COMMIT},
-        "task": {"program": "MAIN", "configuration": "Config0", "resource": "Res0",
-                 "name": "scan", "instance": "instance0", "cycle_ms": cycle_ms},
-        "io": {"provider": "memory-only", "bindings": {}},
-        "observables": {"COUNTER": "DINT", "HEARTBEAT": "BOOL"},
-    }
+    signals = None
     scenario_text = None
     instructions = PROJECT_AGENT_INSTRUCTIONS
     if template in {"motor", "structured", "bindings"}:
@@ -107,8 +125,6 @@ def create_open_project(path: str | Path, *, name: str | None = None,
             instructions = runtime_asset(assets, f"{directory}/AGENTS.md").read_text(encoding="utf-8")
         else:
             signals = MOTOR_SIGNALS
-        manifest["signals"] = validate_signals(signals)
-        manifest["observables"] = dict(manifest["signals"]["outputs"])
         scenario_text = runtime_asset(assets, f"{directory}/scenarios.json").read_text(encoding="utf-8")
         readme = runtime_asset(assets, f"{directory}/README.md").read_text(encoding="utf-8")
         readme = readme.replace("20 ms", f"{cycle_ms} ms")
@@ -131,6 +147,7 @@ def create_open_project(path: str | Path, *, name: str | None = None,
             for index in wait_steps.get(scenario["name"], []):
                 scenario["steps"][index]["scans"] = math.ceil(60 / cycle_ms) + 1
         scenario_text = json.dumps(scenarios, indent=2) + "\n"
+    manifest = memory_manifest(project_name, cycle_ms, signals)
     root.mkdir(parents=True, exist_ok=True)
     (root / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     (root / "main.st").write_text(source, encoding="utf-8")

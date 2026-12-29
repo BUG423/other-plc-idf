@@ -426,7 +426,11 @@ def _cmd_watch(args, cfg=None):
         args.live = backend is not None and not any(
             (args.offline, args.verify, args.replay, args.run_id, args.execute))
         args.trace = (args.live or args.verify) and not args.no_trace
-        if args.live:
+        if backend is None and args.verify:
+            if args.options or args.state_dir:
+                raise ValueError("external dev --verify uses isolated memory only, without adapter options or state")
+            backend = _open_backend(args)
+        if args.live or args.verify:
             installed = backend.install()
             if not installed["ok"]:
                 raise ValueError(f"{installed['error']}. Run plcidf toolchain --install or use dev --offline.")

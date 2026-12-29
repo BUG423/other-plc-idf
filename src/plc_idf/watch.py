@@ -262,7 +262,11 @@ def watch_project(root, manifest, backend, args):
                         or args.output.exists() or not args.output.parent.is_dir()):
         raise ValueError("--output must be a new .html file under an existing directory")
     reader = None
-    if live:
+    if args.command == "dev" and args.verify and manifest["schema_version"] == 3:
+        # Validate the original document before the isolated editor replay.
+        # Never dispatch a device adapter or write a local report into it.
+        data = _project(root, manifest, "offline")
+    elif live:
         data = _project(root, manifest, "live")
     elif editing and not (args.run_id or args.verify or args.replay or args.execute):
         if args.options:

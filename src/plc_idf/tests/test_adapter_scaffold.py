@@ -13,8 +13,10 @@ import pytest
 from plc_idf import cli, watch
 from plc_idf.backends.open_linux import OpenLinuxBackend
 from plc_idf.editor import Document
+from plc_idf.open_contract import validate_value
 from plc_idf.open_project import check_any_project
 from plc_idf.project_adapter import load_project, perform
+from plc_idf.verification import _scenarios
 from plc_idf.workflow.adapter import deploy_adapter
 from plc_idf.workflow.scaffold import create_adapter_project
 
@@ -72,9 +74,9 @@ def test_one_root_validates_and_opens_as_editable_ld_without_loading_python(tmp_
     assert result["root"] == str(root.resolve()) and result["target"] == TARGET
     assert result["name"] == "first-demo" and result["cycle_ms"] == period
     files = {str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()}
-    assert files == {"plcidf.json", "target/adapter.py", "main.st", "README.md"}
+    assert files == {"plcidf.json", "target/adapter.py", "main.st", "scenarios.json", "README.md"}
     assert result["source_hashes"] == {key: hashlib.sha256((root / key).read_bytes()).hexdigest()
-                                        for key in files - {"README.md"}}
+                                        for key in files - {"README.md", "scenarios.json"}}
     project = load_project(root / "plcidf.json")
     assert project == load_project(root)
     assert Path(project["adapter"]) == root.resolve() / "target" / "adapter.py"
@@ -101,7 +103,8 @@ def test_existing_empty_directory_accepts_explicit_name_but_never_reinitializes(
     root.mkdir()
     report = create_adapter_project(root, target=TARGET, name="Demo")
     assert report["name"] == "Demo" and report["cycle_ms"] == 20
-    assert "target.scaffold" in (root / "README.md").read_text(encoding="utf-8")
+    guide = (root / "README.md").read_text(encoding="utf-8")
+    assert all(key in guide for key in ("target.scaffold", "scenarios.json", "plcidf dev --verify"))
     original = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     with pytest.raises(FileExistsError):
         create_adapter_project(root, target="other", name="Replacement")
@@ -217,6 +220,26 @@ def test_unimplemented_monitor_cannot_be_displayed_as_a_live_scan(tmp_path, caps
     assert seen == [hashlib.sha256((root / "main.st").read_bytes()).hexdigest()]
 
 
+def _steps(root):
+    path = root / "scenarios.json"
+    scenario, = _scenarios(json.loads(path.read_text(encoding="utf-8")), SIGNALS, validate_value, path)
+    assert scenario["frames"] == 5
+    return scenario["steps"]
+
+
+def test_offline_scenario_covers_both_int_limits_and_clears_previous_output(tmp_path):
+    root = tmp_path / "demo"
+    create_adapter_project(root, target=TARGET)
+    steps = _steps(root)
+    assert [step["last_scan"] for step in steps] == [1, 2, 3, 4, 5]
+    assert [step["inputs"] for step in steps] == [
+        {"ENABLE": flag, "VALUE_IN": n} for flag, n in (
+            (False, 5), (True, 12), (True, -32768), (False, 32767), (True, 32767))]
+    assert [step["expect"] for step in steps] == [
+        {"ACTIVE": flag, "VALUE_OUT": n} for flag, n in (
+            (False, 0), (True, 12), (True, -32768), (False, 0), (True, 32767))]
+
+
 def test_optional_local_matiec_only_replays_the_source_not_the_target(tmp_path, real_toolchain):
     root = tmp_path / "demo"
     create_adapter_project(root, target=TARGET, cycle_ms=25)
@@ -224,11 +247,8 @@ def test_optional_local_matiec_only_replays_the_source_not_the_target(tmp_path, 
     built = backend.build(root / "main.st", tmp_path / "local-build", cycle_ms=25, signals=SIGNALS)
     assert built["ok"], built.get("diagnostics", str(built))[-1600:]
     release = backend.deploy(built["manifest_path"], execute=True)
-    frames = [{"ENABLE": flag, "VALUE_IN": n} for flag, n in (
-        (False, 5), (True, 12), (True, -32768), (False, 32767), (True, 32767))]
-    replay = backend.replay(release["manifest_path"], frames)
+    steps = _steps(root)
+    replay = backend.replay(release["manifest_path"], [step["inputs"] for step in steps])
     assert replay["ok"]
-    assert [s["values"] for s in replay["samples"]] == [
-        {**frame, "ACTIVE": frame["ENABLE"], "VALUE_OUT": frame["VALUE_IN"] if frame["ENABLE"] else 0}
-        for frame in frames]
+    assert [s["values"] for s in replay["samples"]] == [step["inputs"] | step["expect"] for step in steps]
     assert not (root / "target/__pycache__").exists() and not (root / "build").exists()

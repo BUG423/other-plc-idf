@@ -21,8 +21,10 @@ PLC-IDF 是可供独立应用引用的公共开发框架。设备协议、业务
 | 15 | [外部库指令](usage/VENDOR.md) | 工程内签名、实例、过程与外部函数 |
 | 16 | [读写参数和递归](usage/PLCOPEN_INOUT.md) | VAR_IN_OUT、递归图、尾调用和整数递推转换 |
 | 17 | [跨网络跳转](usage/JUMPS.md) | 编辑标签、检查回边和同一扫描内的执行顺序 |
-| 18 | [协作规范](../AGENTS.md) | 业务边界、交付、设备状态与单文件记录规则 |
+| 18 | [创建项目自有目标](usage/ADAPTER_INIT.md) | 从空目录创建独立设备工程，用同一份 ST 做本机模拟 |
+| 19 | [部署与确认](usage/ADAPTER_WORKFLOW.md) | 完整应用身份、下装和启动回执、只读监视与未确认结果 |
+| 20 | [协作规范](../AGENTS.md) | 业务边界、交付、设备状态与单文件记录规则 |
 
-命令自带帮助，可从 `plcidf --help`、`plcidf build --help`、`plcidf model inspect --help` 进入。公开示例位于 [examples/open_linux](../examples/open_linux)。
+命令自带帮助，可从 `plcidf --help`、`plcidf dev --help`、`plcidf deploy --help`、`plcidf model inspect --help` 进入。公开示例位于 [examples/open_linux](../examples/open_linux)。
 
 验证分为四层：静态契约检查、本地测试与回环、真实编译运行、目标设备验收。前一层通过不自动证明后一层成立。SLX 检查不执行模型；梯形图导出不证明设备能够编译或运行。

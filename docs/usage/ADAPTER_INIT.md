@@ -22,16 +22,38 @@ plcidf -C projects/sorting_demo dev
 - `--cycle-ms` 接受 1 到 1000 的整数，默认 20。实际任务周期和调度能力需在目标侧验证。
 - `new` 与 `init` 等效。省略 `--target` 或指定 `open-linux` 会创建本机内存运行工程。`--template` 只用于该本机目标。
 
-## 先核对这四个文件
+## 在本机逐步检查输出
+
+没有厂商软件或设备时，可以用本机 MatIEC 编译兼容的 ST，按工程的 `scenarios.json` 回放输入。已有工具链时跳过第一条安装命令。
+
+```sh
+plcidf toolchain --install
+plcidf -C projects/sorting_demo dev --verify
+```
+
+在编辑器中逐帧查看以下五次连续扫描。每帧的 `inputs` 提供测试输入，`expect` 指定该次扫描结束时的两项预期输出。
+
+| 扫描 | ENABLE | VALUE_IN | ACTIVE | VALUE_OUT | 检查点 |
+| --- | --- | ---: | --- | ---: | --- |
+| 1 | FALSE | 5 | FALSE | 0 | 初始未使能 |
+| 2 | TRUE | 12 | TRUE | 12 | 使能透传 |
+| 3 | TRUE | -32768 | TRUE | -32768 | INT 下限 |
+| 4 | FALSE | 32767 | FALSE | 0 | 取消使能，上一帧的值被清除 |
+| 5 | TRUE | 32767 | TRUE | 32767 | 恢复透传，取 INT 上限 |
+
+`dev --verify` 在独立目录内使用本机工具链，不调用目标适配器，不接触设备。结果仅证明这份 ST 在本机运行时对这些输入的表现。它不验证厂商指令、目标调度、硬件点位或设备上的程序版本。需求变化时同步更新 ST、接口和预期结果。若工程含本机编译器无法处理的语法，仍可用 `dev` 离线编辑。
+
+## 先核对这五个文件
 
 | 文件 | 用途 |
 | --- | --- |
 | `main.st` | 有注释的周期程序。使能时将当前 `VALUE_IN` 送到 `VALUE_OUT`，未使能时清零。`ACTIVE` 始终跟随 `ENABLE`。所有变量都不保持，未绑定物理地址。 |
+| `scenarios.json` | 用于本机回放的验收场景，含五次扫描和十项输出断言。 |
 | `plcidf.json` | schema 3 清单，指定源码、周期、两路输入和两路输出的类型、目标标识、操作及构建目录。改动周期或接口时同步修改 ST。 |
 | `target/adapter.py` | 六个动作共用的 Python 入口。模板不访问设备，不生成成功确认或样本。 |
 | `README.md` | 在工程内可直接使用的命令和接入步骤。 |
 
-`check` 校验清单和路径，计算输入文件摘要。它不编译 ST。`targets` 输出的 `project.scaffold=true` 表示这是初始模板。`can_preview_deploy=true` 和 `monitor_declared=true` 只说明有相应入口。
+`check` 校验清单和路径，计算清单、ST 和适配器的摘要。它不编译 ST，也不执行场景。`targets` 输出的 `project.scaffold=true` 表示这是初始模板。`can_preview_deploy=true` 和 `monitor_declared=true` 只说明有相应入口。
 
 `doctor`、`build`、`flash`、`run`、`stop`、`monitor` 默认只预览请求。`deploy` 预览构建、下载和启动三步，`watch` 预览只读监控。上述预览均不加载适配器。
 

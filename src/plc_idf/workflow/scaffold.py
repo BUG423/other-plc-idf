@@ -1,7 +1,7 @@
 """Create a single application-owned schema3 adapter project, entirely offline.
 
-The starter contains a typed, editable IEC example and six inert preview
-routes. It never probes for tools, imports project code or claims a compiler,
+The starter contains a typed, editable IEC example, an offline replay scenario
+and six inert preview routes. It never probes for tools, imports project code or claims a compiler,
 transport, device or working controller. A real adapter belongs to the new
 application and is supplied by its owner.
 """
@@ -43,6 +43,23 @@ RESOURCE Res0 ON PLC
     PROGRAM instance0 WITH scan : MAIN;
 END_RESOURCE
 END_CONFIGURATION
+"""
+
+_SCENARIOS = """{
+  "schema": "plcidf.scenarios.v1",
+  "scenarios": [
+    {
+      "name": "enable_clear_and_resume_at_int_limits",
+      "steps": [
+        {"scans": 1, "inputs": {"ENABLE": false, "VALUE_IN": 5}, "expect": {"ACTIVE": false, "VALUE_OUT": 0}},
+        {"scans": 1, "inputs": {"ENABLE": true, "VALUE_IN": 12}, "expect": {"ACTIVE": true, "VALUE_OUT": 12}},
+        {"scans": 1, "inputs": {"ENABLE": true, "VALUE_IN": -32768}, "expect": {"ACTIVE": true, "VALUE_OUT": -32768}},
+        {"scans": 1, "inputs": {"ENABLE": false, "VALUE_IN": 32767}, "expect": {"ACTIVE": false, "VALUE_OUT": 0}},
+        {"scans": 1, "inputs": {"ENABLE": true, "VALUE_IN": 32767}, "expect": {"ACTIVE": true, "VALUE_OUT": 32767}}
+      ]
+    }
+  ]
+}
 """
 
 _ADAPTER = '''"""本工程的目标适配器。模板不调用工具、打开端口或生成设备数据。
@@ -88,7 +105,15 @@ plcidf watch --json
 plcidf dev
 ```
 
-最后一条命令打开本地编辑器，按 Ctrl+C 结束。可在 ST 与梯形图中查看 `main.st`。例如使能时输入 12，预期输出 12，取消使能时预期输出 0。示例没有绑定实际设备，也没有采集这些数值。
+最后一条命令打开本地离线编辑器，可在 ST 与梯形图中查看 `main.st`，按 Ctrl+C 结束。
+
+## 用本机 MatIEC 验证五次扫描
+
+已有本机工具链时，在本目录运行 `plcidf dev --verify`。若尚未安装，可先用 `plcidf toolchain --install` 安装本机工具链。
+
+`scenarios.json` 给出五组输入和预期输出。依次检查未使能、透传 12、透传 INT 下限、取消使能清零及重新使能透传上限。预期 `VALUE_OUT` 依次为 0、12、-32768、0、32767，`ACTIVE` 始终跟随 `ENABLE`。
+
+该模式在隔离目录编译和回放本机兼容的 ST，不加载目标适配器，不访问设备。回放值来自本机内存。厂商专有指令、设备任务调度和物理 I/O 需另行验证。修改业务需求时同步更新验收场景。
 
 ## 接入自己的目标
 
@@ -142,6 +167,7 @@ def create_adapter_project(path: str | Path, *, target: str, name: str | None = 
     # Exclusive creation also protects against a file appearing after the
     # emptiness check. Publish the manifest last to avoid a half-ready project.
     files = {"main.st": _ST.format(cycle_ms=cycle_ms),
+             "scenarios.json": _SCENARIOS,
              "target/adapter.py": _ADAPTER,
              "README.md": _GUIDE.format(name=name, target=target, cycle_ms=cycle_ms),
              "plcidf.json": metadata}

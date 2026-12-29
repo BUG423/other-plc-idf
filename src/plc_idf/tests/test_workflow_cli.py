@@ -204,3 +204,30 @@ def test_deployment_monitor_is_bound_to_confirmed_run(external, capsys, pages, m
     else:
         assert result["status"] == "monitor-unavailable" and not pages
         assert calls[3:] == (["monitor"] if session else [])
+
+
+def test_external_dev_verification_runs_only_the_shared_st_in_memory(tmp_path, real_toolchain, capsys, pages):
+    from plc_idf.editor import Document
+
+    create_adapter_project(tmp_path, target="fixture-a", name="test-machine", cycle_ms=25)
+    marker = tmp_path / "imported"
+    (tmp_path / "target/adapter.py").write_text(
+        "from pathlib import Path\nPath(__file__).parent.parent.joinpath('imported').touch()\n"
+        "raise AssertionError('never load adapter code during memory replay')\n")
+    before = {file: file.read_bytes() for file in tmp_path.rglob("*") if file.is_file()}
+    result = invoke(tmp_path, capsys, "dev", "--verify", "--toolchain-dir", real_toolchain)
+    assert result["mode"] == "replay" and result["target"] == "open-linux"
+    assert result["application_target"] == "fixture-a" and result["memory_only"]
+    assert not result["device_access"] and not result["adapter_executed"]
+    assert result["summary"]["assertions_passed"] == 10
+    assert b'"application_target":"fixture-a"' in pages[0][0]
+    assert b"target/adapter.py" not in pages[0][0]
+    manifest = json.loads((tmp_path / "plcidf.json").read_text())
+    doc = Document(tmp_path, manifest, OpenLinuxBackend(real_toolchain, tmp_path / "state"))
+    source, revision = doc.initial["source"], doc.initial["revision"]
+    same = doc.dispatch({"action":"compare", "source":source, "revision":revision, "roundtrip":True})
+    assert same["differences"] == 0 and same["interfaces"] == 4 and same["scans"] == 5
+    delta = doc.compare(source.replace("VALUE_OUT := VALUE_IN;", "VALUE_OUT := 0;"), revision)
+    assert delta["first"]["scan"] == 2 and delta["first"]["signal"] == "VALUE_OUT"
+    assert not marker.exists() and not (tmp_path / "build").exists() and not (tmp_path / "state").exists()
+    assert {file: file.read_bytes() for file in tmp_path.rglob("*") if file.is_file()} == before

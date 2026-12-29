@@ -852,7 +852,7 @@ function createEditor() {
     try {
       const xml=await file.text();
       const native=file.name.toLowerCase().endsWith(".json");
-      const map_io=!native && data.target==="open-linux" && /\baddress\s*=/i.test(xml)
+      const map_io=!native && !data.application_target && data.target==="open-linux" && /\baddress\s*=/i.test(xml)
         && confirm("文件含地址。将支持的 BOOL 地址改为本地内存变量？不保留物理绑定。");
       const result=await call("import",native?{graph:xml,format:"structured"}:{xml,map_io});
       // Publish the new text and its actual network selection together.
