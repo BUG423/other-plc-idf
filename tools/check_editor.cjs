@@ -54,8 +54,41 @@ async function session(browser, root, mode, check) {
   }
 }
 
+async function checkPanel(page) {
+  await page.waitForFunction(()=>document.body.dataset.binding==="matched");
+  const snapshot=await page.evaluate(()=>{
+    const view=JSON.parse(document.getElementById("data").textContent);
+    return {hash:view.source_sha256.slice(0,8),session:view.traces[0].run_id.slice(0,8),
+      io:[...Object.keys(view.signals.inputs),...Object.keys(view.signals.outputs)].map(s=>s.toUpperCase())};
+  });
+  assert.equal(await page.innerText("#origin"),"本机 · open-linux");
+  assert.equal(await page.innerText("#sampleVersion"),"ST "+snapshot.hash+" · 会话 "+snapshot.session);
+  assert.equal(await page.innerText("#binding"),"草稿与回放版一致");
+  const all=await page.locator("#signals .point").count();
+  assert(all>snapshot.io.length);
+  assert.equal(await page.innerText("#total"),"有值 "+all+"/"+all);
+  await page.click("#ioOnly");
+  assert.equal(await page.getAttribute("#ioOnly","aria-pressed"),"true");
+  const points=await page.locator("#signals .point").evaluateAll(nodes=>nodes.map(n=>n.dataset.key));
+  assert.deepEqual(points.sort(),snapshot.io.sort());
+  const coverage="有值 "+points.length+"/"+points.length;
+  assert.equal(await page.innerText("#total"),coverage);
+  await page.fill("#filter","MOTOR");
+  assert.equal(await page.locator("#signals .point").count(),1);
+  assert.equal(await page.innerText("#total"),coverage);
+  await page.click("#unknownOnly");
+  assert.equal(await page.locator("#signals .point").count(),0);
+  assert.equal(await page.innerText("#total"),coverage);
+  await page.click("#unknownOnly");
+  await page.fill("#filter","");
+  await page.click("#ioOnly");
+  assert.equal(await page.locator("#signals .point").count(),all);
+}
+
 async function checkDraft(page, sourceFile) {
   const source = readFileSync(sourceFile, "utf8");
+  await checkPanel(page);
+  const originalVersion=await page.innerText("#sampleVersion");
   const rung = page.locator('#draftgraph [data-id="5"]');
   const draft = page.locator("#draft");
   const ready = () => rung.locator("[data-contact]").first().waitFor({ state: "attached" });
@@ -80,8 +113,13 @@ async function checkDraft(page, sourceFile) {
   await page.click('[data-op="toggle"]');
   await page.waitForFunction(() => document.getElementById("draft").value.includes("MOTOR := requested AND NOT startup_delay.Q;"));
   assert.match(await line.innerText(), /MOTOR = 未知/);
+  assert.equal(await page.innerText("#binding"),"草稿未绑定");
+  assert.equal(await page.innerText("#signalTitle"),"回放变量");
+  assert.equal(await page.innerText("#sampleVersion"),originalVersion);
+  assert.equal(await page.innerText('.point[data-key="MOTOR"] .value'),"1");
   await page.click("#undo");
   await ready();
+  assert.equal(await page.innerText("#binding"),"草稿与回放版一致");
   assert.equal(await draft.inputValue(), source);
   await page.locator('.point[data-key="PERMISSIVE"]').dragTo(rung.locator('[data-contact="0"]'));
   await page.waitForFunction(() => document.getElementById("draft").value.includes("MOTOR := PERMISSIVE AND"));
@@ -95,6 +133,8 @@ async function checkDraft(page, sourceFile) {
   await page.click("#verify");
   await page.waitForFunction(() => document.getElementById("ednote").textContent.includes("条断言"), null, { timeout: 60000 });
   assert.equal(await page.locator("#scenario-state").textContent(), "失败");
+  assert.equal(await page.innerText("#binding"),"草稿与回放版一致");
+  assert.notEqual(await page.innerText("#sampleVersion"),originalVersion);
   assert.equal(readFileSync(sourceFile,"utf8"), source);
   await page.click("#undo");
   await ready();
@@ -103,8 +143,18 @@ async function checkDraft(page, sourceFile) {
   await page.click('[data-tab="events"]');
   assert.equal(await page.locator(".event-row").count(), 6);
   await page.click('[data-tab="edit"]');
-  await page.setViewportSize({ width: 390, height: 844 });
-  assert(await draft.isVisible() && await rung.isVisible());
+  for (const [width,height] of [[390,844],[740,390],[320,568]]) {
+    await page.setViewportSize({width,height});
+    assert(await draft.isVisible() && await rung.isVisible());
+    for (const id of ["#origin","#sampleVersion","#binding","#total","#ioOnly","#signals","#draftgraph"]) {
+      assert(await page.isVisible(id),id+" is hidden at "+width);
+    }
+    assert(await page.evaluate(()=>document.body.scrollWidth===window.innerWidth
+      && ["header",".sidebar-top","#sampleVersion","#origin"].every(selector=>{
+        const el=document.querySelector(selector);
+        return el.scrollWidth<=el.clientWidth;
+      })),"overflow in monitor panel at "+width);
+  }
 }
 
 async function checkControl(page) {
@@ -422,21 +472,37 @@ async function checkLive(page, receipt) {
   await old.goto(receipt.url);
   const active = () => Number(document.querySelector('.point[data-key="COUNTER"] .value')?.textContent) > 0;
   await old.waitForFunction(active);
+  await page.waitForFunction(active);
+  const runningVersion=await page.innerText("#sampleVersion");
+  assert(runningVersion.includes(receipt.run_id.slice(0,8)));
+  assert.equal(await page.innerText("#binding"),"草稿与运行版一致");
+  assert.equal(await page.innerText("#total"),"有值 2/2");
   await old.click("#captureBase");
   const draft = page.locator("#draft");
   await draft.fill((await draft.inputValue()).replace("+ 1;", "+ 3;"));
   await page.waitForFunction(() => document.getElementById("draftgraph").textContent.includes("COUNTER + 3"));
   assert((await page.locator("#draftgraph").innerText()).includes("未知"));
+  assert.equal(await page.innerText("#binding"),"草稿未绑定");
+  assert.equal(await page.innerText("#signalTitle"),"运行变量");
+  assert.equal(await page.innerText("#sampleVersion"),runningVersion);
+  await page.waitForFunction(active);
   assert(await page.locator("#restartLocal").isDisabled());
   await page.click("#save");
+  await page.waitForFunction(()=>!document.getElementById("restartLocal").disabled);
+  assert.equal(await page.innerText("#binding"),"草稿未绑定");
+  assert.equal(await page.innerText("#sampleVersion"),runningVersion);
   await page.click("#restartLocal");
   await page.waitForFunction(prev => JSON.parse(document.getElementById("data").textContent).run_id !== prev,
     receipt.run_id, { timeout: 60000 });
   await page.waitForFunction(active);
+  await page.waitForFunction(()=>document.body.dataset.binding==="matched");
+  assert.notEqual(await page.innerText("#sampleVersion"),runningVersion);
   await old.waitForFunction(() => document.getElementById("status").textContent.includes("切换"));
   await old.waitForFunction(() => document.getElementById("draft").value.includes("+ 3;"));
   const point = '.point[data-key="COUNTER"] .value';
   assert.equal(await old.locator(point).innerText(), "未知");
+  assert.equal(await old.innerText("#binding"),"原会话已失效");
+  assert.equal(await old.innerText("#total"),"有值 0/2");
   assert.equal(await old.innerText("#captureBase"),"设为基准");
   await page.click('#numbers [data-line="7"]');
   await page.click("#play");
@@ -466,6 +532,7 @@ async function checkLive(page, receipt) {
   assert.equal(await page.innerText("#changedOnly"),"只看变化 —");
   assert.equal(await page.locator("#signals .previous").count(),0);
   assert.equal(await page.locator(point).innerText(),"未知");
+  assert.equal(await page.innerText("#total"),"有值 0/2");
   assert.equal(await page.locator("#linewatch .value").innerText(),"COUNTER = 未知");
   assert.equal(await page.locator("#draftgraph .ran").count(),0);
   resume();
@@ -475,6 +542,7 @@ async function checkLive(page, receipt) {
   assert.equal(await page.locator("#linewatch .value").innerText(), "COUNTER = 未知");
   await page.context().setOffline(false);
   await page.waitForFunction(active);
+  assert.equal(await page.innerText("#total"),"有值 2/2");
   await page.click("#clearBase");
   assert.equal(await page.locator("#signals .previous").count(),0);
 }
@@ -543,7 +611,7 @@ END_FUNCTION_BLOCK
         await session(browser,dir,"--live",checkInstances);
       }
     }
-    console.log("ST, LD, XML, typed calls, writable pins, recursion, jump targets, scenarios, live restart and stale tabs passed");
+    console.log("ST, LD, XML, typed calls, writable pins, recursion, jump targets, scenarios, I/O coverage, draft identity, mobile layout, live restart and stale tabs passed");
   } finally {
     await browser.close();
     rmSync(root, { recursive: true, force: true });

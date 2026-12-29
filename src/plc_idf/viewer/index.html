@@ -16,7 +16,10 @@
     </svg>PLC-IDF
   </div>
   <span id="project"></span>
-  <span id="origin"></span>
+  <div class="sample-meta">
+    <span id="origin"></span>
+    <span id="sampleVersion"></span>
+  </div>
   <div class="spacer"></div>
   <span id="status" role="status"></span>
   <button id="details" aria-label="查看采样来源与身份" title="查看采样来源与身份">
@@ -27,13 +30,16 @@
 <main>
   <aside>
     <div class="sidebar-top">
-      <div><h1>变量监视</h1><span id="total"></span><span class="spacer"></span>
+      <div class="signal-heading"><h1 id="signalTitle">变量监视</h1><span id="total"></span><span class="spacer"></span>
         <button id="unknownOnly" aria-pressed="false" title="仅查看当前没有有效数值的接口">未知</button>
       </div>
-      <label class="search">
-        <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></svg>
-        <input type="search" placeholder="搜索变量或类型" id="filter" aria-label="搜索变量或类型" autocomplete="off">
-      </label>
+      <div class="queries">
+        <label class="search">
+          <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></svg>
+          <input type="search" placeholder="搜索变量或类型" id="filter" aria-label="搜索变量或类型" autocomplete="off">
+        </label>
+        <button id="ioOnly" aria-pressed="false" aria-label="只看输入和输出" title="只看项目输入和输出">I/O</button>
+      </div>
       <div id="baselineTools" hidden>
         <button id="captureBase" title="以当前显示的采样帧作为比较基准">设为基准</button>
         <button id="changedOnly" aria-pressed="false" disabled>只看变化</button>
@@ -52,6 +58,7 @@
       <span id="timing"></span>
     </nav>
     <div class="context">
+      <strong id="binding" role="status" hidden></strong>
       <span id="explanation"></span>
       <button id="clear" hidden></button>
       <div class="spacer"></div>

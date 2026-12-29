@@ -10,6 +10,12 @@
 .toolbar i {height:17px; border-right:1px solid var(--border); margin:0 5px}
 #modified {font-size:12px; color:var(--muted); padding-right:5px}
 #modified.dirty {color:var(--warn)}
+#binding {white-space:nowrap; font-weight:600; flex-shrink:0}
+body[data-binding="matched"] #binding {color:var(--green)}
+body:is([data-binding="different"],[data-binding="replaced"]) .context {
+  color:#7d4106; background:#fff3da; border-bottom-color:#efd2a0; box-shadow:inset 3px 0 #c96b0e;
+}
+body[data-binding="different"] #signalTitle {color:#844200}
 #verify,#restartLocal {border:1px solid #9bb4ca; color:var(--blue)}
 #ednote {font-size:12px; line-height:1.55; background:#e0f6ef; color:var(--green); padding:5px 16px; white-space:pre-line; max-height:80px; overflow:auto; overflow-wrap:anywhere}
 #ednote.warn {background:#fff3da; color:#874400}
@@ -99,6 +105,10 @@
 #wrapHelp,#callHelp {color:var(--muted); line-height:1.55}
 @media(max-width:1100px){
   body:has(#studio:not([hidden])) {--dock:222px}
+  .signal-heading h1 {font-size:14px}
+  .sidebar-top {padding-inline:10px}
+  #total {margin-left:6px; font-size:11px}
+  #unknownOnly {font-size:11px; padding:3px 5px}
   #studio button {padding:4px 6px; font-size:12px}
   #properties {gap:6px}
   #numbers,#draft,#highlight {font-size:12px}
@@ -124,6 +134,21 @@
   .toolbar .spacer {display:none}
   nav {overflow-x:auto; min-height:37px}
   nav button {padding-inline:4px}
+}
+@media(max-height:550px) and (orientation:landscape) {
+  body:has(#studio:not([hidden])) aside {max-height:none; flex:0 0 210px}
+  #panes {grid-template-columns:minmax(0,45%) minmax(0,1fr); grid-template-rows:minmax(0,1fr)}
+  #divider {display:none}
+  #stside {border-right:1px solid var(--border)}
+  .panehead {padding-inline:6px; gap:5px; overflow-x:auto; scrollbar-width:thin}
+  #properties {max-height:38px; flex-wrap:nowrap; white-space:nowrap}
+  #numbers,#draft,#highlight {padding:4px 6px 16px}
+  #numbers {min-width:32px}
+  .edit-tools {flex-wrap:nowrap}
+}
+@media(max-height:660px) {
+  .toolbar {flex-wrap:nowrap; overflow-x:auto; flex:none}
+  #modified,#ldFormat {flex:none}
 }
 @media(forced-colors:active){#highlight{display:none}#draft{color:CanvasText;-webkit-text-fill-color:CanvasText}}
 #studio .scope button {font:600 11px/1.5 var(--mono); color:#155099; padding:1px 5px; border:1px solid #d3dfed; background:#fff; border-radius:3px; text-align:left; overflow-wrap:anywhere}

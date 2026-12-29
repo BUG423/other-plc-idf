@@ -9,12 +9,18 @@ const groups = [
   ["I", "输入", data.signals.inputs], ["Q", "输出", data.signals.outputs],
   ["M", "内部变量与引脚", data.watch_types || {}], ["?", "声明可见 · 未采样", {}]
 ];
-const types = new Map(), keys = [];
+const types = new Map(), keys = [], ioKeys = new Set();
 function bindPoints() {
+  groups[0][2]=data.signals.inputs;
+  groups[1][2]=data.signals.outputs;
   groups[2][2]=data.watch_types || {};
-  types.clear();
-  for (const [, , map] of groups.slice(0,3))
-    for (const [name,type] of Object.entries(map)) types.set(name.toUpperCase(),type);
+  types.clear(); ioKeys.clear();
+  for (const [group, , map] of groups.slice(0,3))
+    for (const [name,type] of Object.entries(map)) {
+      const key=name.toUpperCase();
+      types.set(key,type);
+      if (group==="I" || group==="Q") ioKeys.add(key);
+    }
   // Keep declared-but-omitted leaves visible without inventing a value,
   // a hardware address or a binding for another build's data.
   const absent=Object.entries(data.declared || {}).filter(([name])=>!types.has(name));
@@ -31,7 +37,7 @@ let selected = "", line = 0, timer, following = !replay, index = 0;
 let frames = replay ? data.traces[0].frames : [];
 const historyFrames = [];
 let gap = false, hasSample = false;
-let currentFrame=null, onlyUnknown=false;
+let currentFrame=null, onlyUnknown=false, onlyIO=false;
 // A browser-local, scan-end snapshot, never a source of current values.
 // Comparing two observations says nothing about transitions between them.
 let baseFrame=null, onlyChanged=false;
@@ -61,24 +67,32 @@ const descriptions = {events:"本次扫描实际执行的已跟踪语句 · 数�
 
 function signals() {
   const query = $("filter").value.trim().toUpperCase();
-  const missing=keys.filter(k=>!known(value(k))).length;
-  const comparable=baseFrame ? keys.filter(k=>known(baseFrame.values[k]) && known(value(k))) : [];
+  // Count the displayed frame's actual readings, including zero and FALSE.
+  // Text searches and unknown/change filters never inflate coverage.
+  $("ioOnly").hidden=!ioKeys.size || ioKeys.size===keys.length;
+  if ($("ioOnly").hidden) onlyIO=false;
+  $("ioOnly").setAttribute("aria-pressed",String(onlyIO));
+  $("ioOnly").title=onlyIO?"显示全部变量和引脚":"只看项目输入和输出";
+  const scope=onlyIO?[...ioKeys]:keys;
+  const missing=scope.filter(k=>!known(value(k))).length;
+  const comparable=baseFrame ? scope.filter(k=>known(baseFrame.values[k]) && known(value(k))) : [];
   const changes=new Set(comparable.filter(k=>baseFrame.values[k]!==value(k)));
   if (!comparable.length) onlyChanged=false;
   $("baselineTools").hidden=data.mode==="offline";
-  $("captureBase").disabled=!currentFrame || missing===keys.length;
+  $("captureBase").disabled=!currentFrame || missing===scope.length;
   $("captureBase").textContent=baseFrame?"基准 #"+baseFrame.scan:"设为基准";
   $("captureBase").title=baseFrame?"基准 #"+baseFrame.scan+" · 点击改用当前显示帧":"以当前显示的采样帧作为比较基准";
   $("clearBase").hidden=!baseFrame;
   $("changedOnly").disabled=!comparable.length;
   $("changedOnly").textContent="只看变化"+(baseFrame?" "+(comparable.length?changes.size:"—"):"");
-  $("changedOnly").title=baseFrame?"两帧均有值 "+comparable.length+" / "+keys.length+" · 未知值不参与比较":"请先设置基准帧";
+  $("changedOnly").title=baseFrame?"两帧均有值 "+comparable.length+" / "+scope.length+" · 未知值不参与比较":"请先设置基准帧";
   $("changedOnly").setAttribute("aria-pressed",String(onlyChanged));
   $("unknownOnly").textContent="未知 "+missing;
   $("unknownOnly").setAttribute("aria-pressed",String(onlyUnknown));
-  $("unknownOnly").title=onlyUnknown?"显示全部接口":"仅查看未知接口 · 有值 "+(keys.length-missing)+" / "+keys.length;
+  $("unknownOnly").title=onlyUnknown?"取消未知过滤":"仅查看当前没有有效数值的接口";
   let html = "", count = 0;
   for (const [symbol,title,map] of groups) {
+    if (onlyIO && symbol!=="I" && symbol!=="Q") continue;
     const rows = Object.keys(map).filter(k => (!onlyUnknown || !known(value(k.toUpperCase()))) &&
       (!onlyChanged || changes.has(k.toUpperCase())) &&
       (k.toUpperCase()+" "+map[k]).includes(query));
@@ -97,7 +111,8 @@ function signals() {
         ${previous?'<span class="previous">'+esc(previous)+' →</span>':""}${tag(key)}</button>`;
     }
   }
-  $("total").textContent = query || onlyUnknown || onlyChanged ? count+" / "+keys.length : keys.length;
+  $("total").textContent = "有值 "+(scope.length-missing)+"/"+scope.length;
+  $("total").title=(onlyIO?"输入输出":"全部变量")+" · 当前帧有值数 / 总数 · 筛选后显示 "+count+" 项";
   $("signals").innerHTML = html || '<p class="empty">'+(onlyChanged&&!changes.size?"可比较的接口均与基准相同":"没有匹配的变量")+'</p>';
 }
 
@@ -493,7 +508,8 @@ function render(locate=false) {
   currentFrame=frame;
   hasSample = !!frame;
   values = frame?.values || {};
-  const historical = !following && !replay;
+  const historical = !following && !replay && data.mode!=="offline";
+  showIdentity();
   $("status").textContent = (historical?"已冻结 · ":"") + (historical&&quality==="running" ? "历史值" : captions[quality] || "未确认");
   $("status").className = !healthy()?"warn":quality==="running" && following?"running":"";
   $("scan").textContent = frame?"#"+frame.scan+(replay?" / "+frames.length:""):"—";
@@ -584,6 +600,7 @@ $("scenario").onchange = e=>{
   pause(); frames = data.traces[e.target.selectedIndex].frames; index=0; render();
 };
 $("filter").oninput = signals;
+$("ioOnly").onclick = ()=>{onlyIO=!onlyIO;signals();};
 $("unknownOnly").onclick = ()=>{onlyUnknown=!onlyUnknown;onlyChanged=false;signals();};
 $("captureBase").onclick = ()=>{
   if (!currentFrame) return;
@@ -607,8 +624,21 @@ document.addEventListener("click", e=>{
   else {selected = selected===el.dataset.key?"":el.dataset.key; line=0;}
   render(true);
 });
+const sessionId = () => replay ? data.traces[$("scenario").selectedIndex]?.run_id : data.run_id;
+function showIdentity() {
+  // Source and session belong to the observed program or selected scenario.
+  // A save only changes the draft on disk. It never updates this identity.
+  const run=sessionId();
+  const source=data.source_sha256?.slice(0,8) || "未知";
+  const label=data.mode==="offline"?"工程 ST":quality==="replaced"?"原 ST":"ST";
+  const session=data.interfaces_only?"观察会话":"会话";
+  const summary=label+" "+source+(run?" · "+session+" "+run.slice(0,8):"");
+  const field=$("sampleVersion");
+  if (field.textContent!==summary) field.textContent=summary;
+  field.title=summary+" · 采样信息中可查看完整标识";
+}
 $("details").onclick = ()=>{
-  const run = replay ? data.traces[$("scenario").selectedIndex].run_id : data.run_id;
+  const run = sessionId();
   const rows = {"来源":$("origin").textContent,"目标":data.target,[data.interfaces_only?"本机观察会话":"会话"]:run,
     "源码 SHA-256":data.source_sha256,"构建":data.build_hash,"程序":data.program_hash,"可执行文件":data.binary_sha256};
   if (replay) Object.assign(rows,{"报告创建时间":data.created_at,"场景 SHA-256":data.scenarios_sha256});
@@ -679,7 +709,9 @@ async function poll() {
 }
 
 $("project").textContent = data.project;
-$("origin").textContent = data.mode==="adapter" ? data.target+" · 适配器报告" : "MatIEC · 本地运行";
+const locationName=data.mode==="adapter"?"外部":data.mode==="offline"?"离线":"本机";
+$("origin").textContent=locationName+" · "+data.target;
+$("origin").title=$("origin").textContent;
 document.title = data.project+" · PLC-IDF 逻辑监视";
 $("scenario").hidden = !replay;
 $("live-caption").hidden = replay;
@@ -690,13 +722,12 @@ if (replay) {
 window.addEventListener("resize",()=>render());
 if (data.interfaces_only) {
   tab="timeline";
-  $("origin").textContent=data.target+" · 接口快照";
+  $("origin").textContent+=" · 接口快照";
   for (const id of ["source","ladder"]) document.querySelector('[data-tab="'+id+'"]').hidden=true;
 }
 if (data.editor) {
   if (data.mode==="offline") {
     quality="idle"; following=false;
-    $("origin").textContent=data.target+" · 无采样";
     $("live-caption").hidden=true;
     for (const btn of document.querySelectorAll("nav [data-tab]")) btn.hidden=true;
     document.querySelector("footer").hidden=true;

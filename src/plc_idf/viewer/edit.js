@@ -24,7 +24,29 @@ function createEditor() {
   const row=()=>model?.networks[active], atom=()=>row()?.paths[path]?.[contactIndex];
   const synced=()=>!xmlPending && model && parsed===input.value;
   const changed=()=>xmlPending || input.value!==saved;
-  const same=()=>synced() && input.value===data.source && data.mode!=="offline";
+  const same=()=>synced() && input.value===data.source && data.mode!=="offline" && quality!=="replaced";
+  function binding() {
+    // Compare against the observed source, independently of both the disk
+    // revision and XML synchronization. Saving cannot bind a new program.
+    const mode=data.mode==="offline"?"offline":quality==="replaced"?"replaced":
+      !revision?"pending":xmlPending || input.value!==data.source?"different":same()?"matched":"pending";
+    const source=replay?"回放版":data.mode==="adapter"?"上报版":"运行版";
+    const labels={offline:"",replaced:"原会话已失效",different:"草稿未绑定",
+      matched:"草稿与"+source+"一致",pending:"核对草稿中"};
+    const hint={offline:"离线编辑 · 当前未接入采样",replaced:"请导出未保存的草稿并刷新",
+      different:"变量栏显示"+source+" · 草稿数值未知",
+      matched:"图中数值为扫描末值 · 分支单独标注",pending:"等待解析完成"};
+    const badge=$("binding");
+    if (document.body.dataset.binding!==mode) {
+      document.body.dataset.binding=mode;
+      badge.hidden=mode==="offline";
+      badge.textContent=labels[mode];
+      badge.title=hint[mode];
+      $("signalTitle").textContent=mode==="different"?
+        replay?"回放变量":data.mode==="adapter"?"外部变量":"运行变量":"变量监视";
+    }
+    if (tab==="edit") $("explanation").textContent=hint[mode];
+  }
   const note=(message="",warn=false)=>{
     $("ednote").textContent=message;
     $("ednote").className=warn?"warn":"";
@@ -78,8 +100,7 @@ function createEditor() {
     $("wrap").title=$("wrap").disabled?"请先选择可编辑的同层网络":"将当前及后续同层网络放进条件分支或循环";
     $("import").disabled=$("reload").disabled=locked || xmlPending;
     $("rungcount").textContent=synced()?model.networks.length+" 个网络":"";
-    if (tab==="edit") $("explanation").textContent=data.mode==="offline"?"离线编辑 · 当前未接入采样":
-      same()?"图文同源 · 数值为扫描末值 · 条件分支单独标注":"草稿与采样版本不同 · 左侧和监视页仍显示原版本";
+    binding();
   }
   function decorate() {
     const kw=/\b(?:PROGRAM|END_PROGRAM|FUNCTION_BLOCK|END_FUNCTION_BLOCK|FUNCTION|END_FUNCTION|JMP|GOTO|VAR|VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|END_VAR|IF|THEN|ELSIF|ELSE|END_IF|CASE|OF|END_CASE|FOR|TO|BY|DO|END_FOR|WHILE|END_WHILE|REPEAT|UNTIL|END_REPEAT|EXIT|RETURN|NOT|AND|OR|XOR|MOD|TRUE|FALSE|CONFIGURATION|END_CONFIGURATION|RESOURCE|END_RESOURCE|TASK|WITH|ON|BOOL|TIME|REAL|DINT|INT|ARRAY|STRUCT|END_STRUCT)\b|((?<!&#)\b\d+(?:\.\d+)?\b)/gi;
@@ -203,7 +224,7 @@ function createEditor() {
   }
   function paint(visible,locate=false,followSelection=true) {
     $("studio").hidden=!visible;
-    if (!visible) return;
+    if (!visible) {binding();return;}
     watchLine();
     if (dragging) return;
     state();
