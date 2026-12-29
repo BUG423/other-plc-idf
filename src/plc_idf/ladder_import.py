@@ -8,7 +8,7 @@ execution-order conventions and the limits of cross-vendor equivalence.
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
 import re
@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 
 from .backends.watch import BLOCK_PINS
 from .ladder import LadderError, NS
+from .ld_functions import FUNCTION_NAMES, _expression, function_pins, function_result, function_types
 from .open_contract import SUPPORTED_TYPES, _RESERVED, validate_value
 
 
@@ -30,10 +31,15 @@ _OUTPUTS = {
     "R_TRIG": {"Q"}, "F_TRIG": {"Q"}, "SR": {"Q1"}, "RS": {"Q1"},
     "TON": {"Q", "ET"}, "TOF": {"Q", "ET"}, "TP": {"Q", "ET"},
     "CTU": {"Q", "CV"}, "CTD": {"Q", "CV"}, "CTUD": {"QU", "QD", "CV"},
+    "HYSTERESIS": {"Q"}, "DERIVATIVE": {"XOUT"}, "INTEGRAL": {"Q", "XOUT"},
+    "PID": {"XOUT"}, "RAMP": {"BUSY", "XOUT"}, "SEMA": {"BUSY"},
 }
+for _counter in ("CTU", "CTD", "CTUD"):
+    for _width in ("DINT", "UDINT"):
+        _OUTPUTS[f"{_counter}_{_width}"] = _OUTPUTS[_counter]
 _RESERVED_NAMES = _RESERVED | {"ON", "WITH", "VAR_TEMP", "NON_RETAIN", "PERSISTENT"}
 _NODES = {"leftPowerRail", "rightPowerRail", "contact", "coil", "block",
-          "inVariable", "outVariable"}
+          "inVariable", "outVariable", "connector", "continuation"}
 
 
 def _require(condition, message):
@@ -100,7 +106,8 @@ def _literal(text, kind):
                  "invalid REAL literal")
         validate_value(float(text), kind)
         _require(float(text) != 0 or Decimal(text) == 0, "REAL literal underflow")
-        return text if "." in text or "E" in text else text + ".0"
+        mantissa, sep, exponent = text.partition("E")
+        return mantissa + ("" if "." in mantissa else ".0") + sep + exponent
     _require(re.fullmatch(r"[+-]?[0-9]+", text), f"invalid {kind} literal")
     return str(validate_value(int(text), kind))
 
@@ -267,12 +274,87 @@ def _modifier(node, *, edge=False, storage=False):
     return inverse, transition, mode
 
 
+class _WireTypes:
+    """Unify constraints on every connected group of same-typed data pins.
+
+    Types flow both ways: a destination can type an arithmetic expression
+    made of literals, while a comparison's BOOL output cannot type its inputs.
+    Use an iterative traversal so a long sequence of shared wires stays linear.
+    """
+    def __init__(self):
+        self.allowed = defaultdict(lambda: _SCALARS)
+        self.neighbors = defaultdict(list)
+
+    def limit(self, key, kinds):
+        self.allowed[key] = self.allowed[key].intersection(kinds)
+
+    def equal(self, left, right):
+        self.neighbors[left].append(right)
+        self.neighbors[right].append(left)
+
+    def resolve(self):
+        result = {}
+        for start in list(self.allowed):
+            if start in result:
+                continue
+            stack, seen, choices = [start], {start}, _SCALARS
+            while stack:
+                key = stack.pop()
+                choices = choices & self.allowed[key]
+                for other in self.neighbors[key]:
+                    if other not in seen:
+                        seen.add(other)
+                        stack.append(other)
+            _require(choices, f"LD type mismatch near {start}")
+            _require(len(choices) == 1, f"ambiguous LD type near {start}, use an IEC typed literal")
+            result.update(dict.fromkeys(seen, next(iter(choices))))
+        return result
+
+
+def _literal_types(text):
+    upper = text.upper()
+    if "#" in upper:
+        prefix = upper.split("#", 1)[0]
+        return {"TIME" if prefix == "T" else prefix}
+    if upper in ("TRUE", "FALSE"):
+        return {"BOOL"}
+    if "." in upper or "E" in upper:
+        return {"REAL"}
+    # IEC also permits 0 and 1 in a BOOL context. The final _literal() call
+    # verifies syntax and range once an actual pin type has been selected.
+    return SUPPORTED_TYPES if upper in ("0", "1") else SUPPORTED_TYPES - {"BOOL"}
+
+
+def _function(node):
+    """Check a stateless block and normalize named pins independently of layout."""
+    name = node.get("typeName", "").upper()
+    _require(not node.get("instanceName"), "a standard function cannot have an instance")
+    group = _one(node, "inputVariables")
+    pins = function_pins(name, len(group))
+    ordered = {}
+    for variable in group:
+        _only(variable, "connectionPointIn")
+        pin = variable.get("formalParameter", "").upper()
+        if len(pins) == 1 and pin in ("", "IN1"):
+            pin = "IN"
+        _require(pin in pins and pin not in ordered, f"invalid or duplicate {name} input {pin}")
+        ordered[pin] = variable
+    outputs = _one(node, "outputVariables")
+    _only(outputs, "variable")
+    output = _one(outputs, "variable")
+    _only(output, "connectionPointOut")
+    _require(output.get("formalParameter", "").upper() in ("", "OUT"),
+             f"expected one OUT for {name}")
+    return name, [ordered[pin] for pin in pins], output
+
+
 class _Graph:
     """Resolve power by localId wires, never by screen proximity or tag text."""
 
     def __init__(self, ld, fields):
         self.fields = fields
         self.nodes, self.links, self.order = {}, {}, {}
+        self.functions, connectors, continuations = {}, {}, {}
         self.uses = Counter()
         self.outputs, self.statements, self.called = {}, [], set()
         self.generated = set()
@@ -288,9 +370,26 @@ class _Graph:
                 self.order[key] = order
             if node.tag == "block":
                 _only(node, "inputVariables", "outputVariables", "inOutVariables")
+                _require(_modifier(node) == (False, "none", "none"), "unsupported block modifier")
+                io = _one(node, "inOutVariables", optional=True)
+                _require(io is None or not len(io), "in-out block parameters unsupported")
                 pins = _one(node, "inputVariables")
                 _only(pins, "variable")
                 links = [link for pin in pins for link in _refs(pin)]
+                if node.get("typeName", "").upper() in FUNCTION_NAMES:
+                    self.functions[key] = _function(node)
+            elif node.tag in ("connector", "continuation"):
+                name = _name(node.get("name")).upper()
+                _require(_modifier(node) == (False, "none", "none"), "unsupported connector modifier")
+                if node.tag == "connector":
+                    _require(name not in connectors, "duplicate LD connector name")
+                    connectors[name] = key
+                    _only(node, "connectionPointIn")
+                    links = _refs(node)
+                else:
+                    _only(node, "connectionPointOut")
+                    continuations[key] = name
+                    links = []
             elif node.tag in ("leftPowerRail", "inVariable"):
                 _only(node, "connectionPointOut", *(() if node.tag == "leftPowerRail" else ("expression",)))
                 links = []
@@ -302,6 +401,11 @@ class _Graph:
                 links = _refs(node)
             self.links[key] = links
             self.uses.update(ref for ref, _ in links)
+        for key, name in continuations.items():
+            _require(name in connectors, "unresolved LD continuation")
+            source = connectors[name]
+            self.links[key] = [(source, "")]
+            self.uses[source] += 1
         _require(not self.uses.keys() - self.nodes.keys(), "dangling LD connection")
         _require(sum(self.uses.values()) <= 16384, "too many LD connections")
         if not any(self.order.values()):
@@ -319,9 +423,12 @@ class _Graph:
         _require(not rails or (len(set(rails)) == len(rails) and set(rails) == {
             key for key in sinks if self.nodes[key].tag == "coil"}), "incomplete or duplicate right rail links")
         operators = {k for k, n in self.nodes.items() if n.tag not in ("leftPowerRail", "rightPowerRail")}
+        computations = {k for k in operators if self.nodes[k].tag not in ("connector", "continuation")}
+        calls = {k for k in computations if self.nodes[k].tag == "block"}
         _require(not self.order.keys() - operators, "execution order on a power rail is unsupported")
         if self.order:
-            _require(set(self.order) in (operators, set(sinks)), "partial execution order")
+            _require(set(self.order) in (operators, computations, set(sinks) | calls, set(sinks)),
+                     "partial execution order")
             _require(len(set(self.order.values())) == len(self.order), "duplicate LD execution order")
             roots = sorted(self.order, key=self.order.get)
         else:
@@ -341,8 +448,12 @@ class _Graph:
             for ref, _ in self.links[key]:
                 _require(self.nodes[ref].tag not in ("coil", "outVariable", "rightPowerRail"),
                          "unsupported LD connection from an output")
+                _require(self.nodes[ref].tag != "connector" or self.nodes[key].tag == "continuation",
+                         "use a named continuation to read an LD connector")
                 if key in self.order and ref in self.order:
                     _require(self.order[ref] < self.order[key], "connection contradicts LD execution order")
+                _require(ref not in self.order or ref in done,
+                         "dependency contradicts LD execution order through a wire")
                 visit(ref, depth + 1)
             visiting.remove(key)
             done.add(key)
@@ -361,6 +472,70 @@ class _Graph:
         _require(field is not None and name.upper() not in self.generated,
                  f"undeclared LD operand {name!r}")
         return field
+
+    def _infer(self, sequence):
+        types, fb_outputs = _WireTypes(), {}
+
+        def source(ref, pin):
+            if ref in fb_outputs:
+                pins = fb_outputs[ref]
+                if not pin and len(pins) == 1:
+                    pin = next(iter(pins))
+                _require(pin in pins, "missing or unknown FB output pin")
+                return (ref, pin)
+            _require(not pin or (ref in self.functions and pin == "OUT"),
+                     "unexpected LD output pin")
+            return ref
+
+        def constrain(links, choices, shared=None):
+            for ref, pin in links:
+                token = source(ref, pin)
+                types.limit(token, choices if len(links) == 1 else choices & {"BOOL"})
+                if shared is not None:
+                    types.equal(token, shared)
+
+        for key in sequence:
+            node = self.nodes[key]
+            if node.tag == "inVariable":
+                operand = _text(node, "expression")
+                field = self.fields.get(operand.upper())
+                types.limit(key, {field.kind} if field else _literal_types(operand))
+            elif node.tag in ("leftPowerRail", "contact"):
+                types.limit(key, {"BOOL"})
+                constrain(self.links[key], {"BOOL"})
+            elif node.tag in ("connector", "continuation"):
+                types.limit(key, _SCALARS)
+                constrain(self.links[key], _SCALARS, key)
+            elif node.tag in ("outVariable", "coil"):
+                target = self._field(_text(node, "variable" if node.tag == "coil" else "expression"))
+                constrain(self.links[key], {target.kind})
+            elif key in self.functions:
+                name, inputs, _ = self.functions[key]
+                selector, choices, result = function_types(name)
+                # A comparison or cast has distinct input and output types.
+                shared = (key, "data") if result else key
+                types.limit(key, {result} if result else choices)
+                for i, pin in enumerate(inputs):
+                    if selector and i == 0:
+                        constrain(_refs(pin), selector)
+                    else:
+                        constrain(_refs(pin), choices, shared)
+            else:
+                name = node.get("typeName", "").upper()
+                _require(name in _OUTPUTS, "unsupported LD function or function block")
+                fb_outputs[key] = set()
+                for group, output in (("inputVariables", False), ("outputVariables", True)):
+                    for variable in _one(node, group):
+                        pin = variable.get("formalParameter", "").upper()
+                        _require(pin in BLOCK_PINS[name] and (pin in _OUTPUTS[name]) == output,
+                                 f"invalid {name} pin {pin}")
+                        kind = BLOCK_PINS[name][pin]
+                        if output:
+                            fb_outputs[key].add(pin)
+                            types.limit((key, pin), {kind})
+                        else:
+                            constrain(_refs(variable), {kind})
+        return types.resolve()
 
     def _temporary(self, key, kind, role):
         candidate = f"Ld{role}{key}"
@@ -402,15 +577,37 @@ class _Graph:
                 pin = next(iter(outputs))
             _require(pin in outputs, "missing or unknown output pin on LD connection")
             term, actual = outputs[pin]
-            if actual is None:
-                term = _literal(term, kind)
-                self.outputs[ref][pin] = (term, kind)
-            else:
-                _require(actual == kind, f"LD type mismatch: {actual} feeding {kind}")
+            _require(actual == kind, f"LD type mismatch: {actual} feeding {kind}")
             size += len(term) + 4
             _require(size <= _MAX_SOURCE, "LD expression expansion limit exceeded")
             terms.append(term)
         return terms[0] if len(terms) == 1 else "(" + " OR ".join(terms) + ")"
+
+    def _call(self, key, types):
+        name, pins, output = self.functions[key]
+        selector, _, result = function_types(name)
+        data_kind = types[(key, "data")] if result else types[key]
+        arguments, kinds = [], []
+        for i, pin in enumerate(pins):
+            links = _refs(pin)
+            kind = data_kind
+            if i == 0 and selector:
+                ref, port = links[0]
+                if not port and len(self.outputs[ref]) == 1:
+                    port = next(iter(self.outputs[ref]))
+                kind = self.outputs[ref][port][1]
+            text = self._read(links, kind)
+            text, _ = self._modified(key, pin, text, kind)
+            arguments.append(text)
+            kinds.append(kind)
+        kind = function_result(name, tuple(kinds))
+        expression = _expression(name, arguments)
+        expression, _ = self._modified(key, output, expression, kind)
+        # One typed assignment per block fixes evaluation order, operator
+        # width, intermediate rounding and fan-out before any later writes.
+        wire = self._temporary(key, kind, "Value")
+        self._emit(f"{wire} := {expression};")
+        self.outputs[key] = {"OUT": (wire, kind)}
 
     def _block(self, key, node):
         instance = self._field(_name(node.get("instanceName")))
@@ -418,8 +615,6 @@ class _Graph:
         _require(kind in _OUTPUTS and instance.kind == kind, "unsupported or mismatched block instance")
         _require(instance.name not in self.called, "duplicate call of the same block instance")
         self.called.add(instance.name)
-        io = _one(node, "inOutVariables", optional=True)
-        _require(io is None or not len(io), "in-out block parameters unsupported")
         inputs, outputs = {}, {}
         for group, dest, allowed in (
                 ("inputVariables", inputs, BLOCK_PINS[kind].keys() - _OUTPUTS[kind]),
@@ -446,6 +641,7 @@ class _Graph:
 
     def render(self):
         sequence, count = self._sequence()
+        types = self._infer(sequence)
         # A value read before another network writes may no longer be equal
         # when consumed. Materialize these wires, plus shared subgraphs, once.
         epoch, phase, save = 0, {}, set()
@@ -458,6 +654,9 @@ class _Graph:
                 epoch += 1
         for key in sequence:
             node = self.nodes[key]
+            if key in self.functions:
+                self._call(key, types)
+                continue
             if node.tag == "block":
                 self._block(key, node)
                 continue
@@ -473,9 +672,16 @@ class _Graph:
                 else:
                     # Context types a literal such as 0. No arbitrary ST
                     # expression from XML is inserted into the output.
-                    text, kind = operand, None
+                    kind = types[key]
+                    text = _literal(operand, kind)
+                    save.discard(key)  # Immutable constants survive any later assignment.
+                    if kind not in ("TIME", "BOOL"):
+                        text = kind + "#" + text
                     _require(_modifier(node) == (False, "none", "none"),
                              "modifiers on input literals unsupported")
+            elif node.tag in ("connector", "continuation"):
+                kind = types[key]
+                text = self._read(self.links[key], kind)
             elif node.tag == "contact":
                 field = self._field(_text(node, "variable"))
                 _require(field.kind == "BOOL", "LD contact requires BOOL")

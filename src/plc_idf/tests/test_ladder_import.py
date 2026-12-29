@@ -275,3 +275,225 @@ def test_invalid_or_ambiguous_graphs_fail_before_returning_st(invalid):
 def test_invalid_import_options_rejected(options):
     with pytest.raises(ValueError):
         import_ld(EXTERNAL, **options)
+
+
+def _value(key, text, *, order=None):
+    identity = "" if order is None else f' executionOrderId="{order}"'
+    return f'<inVariable localId="{key}"{identity}><expression>{text}</expression></inVariable>'
+
+
+def _destination(key, target, ref, *, pin="", order=None):
+    identity = "" if order is None else f' executionOrderId="{order}"'
+    return (f'<outVariable localId="{key}"{identity}>{_input(ref, pin=pin)}'
+            f'<expression>{target}</expression></outVariable>')
+
+
+def _box(key, name, pins, *, order=None, output="OUT"):
+    # Deliberately reverse XML order: the semantic order comes from the names.
+    entries = "".join(f'<variable formalParameter="{param}">'
+                      f'{_input(ref) if isinstance(ref, int) else _input(ref[0], pin=ref[1])}</variable>'
+                      for param, ref in reversed(pins))
+    identity = "" if order is None else f' executionOrderId="{order}"'
+    return (f'<block localId="{key}" typeName="{name}"{identity}>'
+            f'<inputVariables>{entries}</inputVariables><inOutVariables/>'
+            f'<outputVariables><variable formalParameter="{output}"><connectionPointOut/>'
+            '</variable></outputVariables></block>')
+
+
+def _signals(inputs, outputs):
+    def section(tag, pairs):
+        content = "".join(f'<variable name="{name}"><type><{kind}/></type></variable>'
+                          for name, kind in pairs.items())
+        return f'<{tag}>{content}</{tag}>'
+    return section("inputVars", inputs) + section("outputVars", outputs)
+
+
+def test_real_all_stateless_instructions_in_one_graph(real_toolchain, tmp_path):
+    """Independent local graph, 20 ms, positive divisors and in-domain REALs.
+
+    Test noncommuting operands with deliberately shuffled XML. Every expected
+    output is computed from this scan's inputs, with no device or retention.
+    """
+    import math
+    from plc_idf.ld_functions import FUNCTION_NAMES
+    inputs = {"LeftNum": "INT", "RightNum": "INT", "IndexNum": "INT", "RealArg": "REAL",
+              "Wide": "DINT", "Unsigned": "UINT", "BigUnsigned": "UDINT",
+              "First": "BOOL", "Second": "BOOL"}
+    body = [_value(k, name) for k, name in enumerate(inputs, 1)]
+    outputs, checked = {}, {}
+    binary = [("IN1", 1), ("IN2", 2)]
+    logical = [("IN1", 8), ("IN2", 9)]
+    unary = [("IN", 4)]
+    body += [_value(10, "INT#1"), _value(11, "REAL#2.0")]
+
+    def add(name, pins, kind, expected):
+        suffix = len(outputs)
+        key, target = 100 + 2 * suffix, f"Result{suffix}"
+        body.extend([_box(key, name, pins), _destination(key + 1, target, key, pin="OUT")])
+        outputs[target] = kind
+        checked[name] = (target, expected)
+
+    add("ADD", [*binary, ("IN3", 10)], "INT", lambda v: v[1] + v[2] + 1)
+    add("SUB", binary, "INT", lambda v: v[1] - v[2])
+    add("MUL", binary, "INT", lambda v: v[1] * v[2])
+    add("DIV", binary, "INT", lambda v: int(v[1] / v[2]))
+    add("MOD", binary, "INT", lambda v: v[1] - int(v[1] / v[2]) * v[2])
+    add("MOVE", [("IN", 1)], "INT", lambda v: v[1])
+    add("ABS", [("IN", 1)], "INT", lambda v: abs(v[1]))
+    add("MIN", binary, "INT", lambda v: min(v[1], v[2]))
+    add("MAX", binary, "INT", lambda v: max(v[1], v[2]))
+    add("LIMIT", [("MN", 10), ("IN", 1), ("MX", 2)], "INT", lambda v: min(v[2], max(1, v[1])))
+    add("SEL", [("G", 8), ("IN0", 1), ("IN1", 2)], "INT", lambda v: v[2] if v[8] else v[1])
+    add("MUX", [("K", 3), ("IN0", 1), ("IN1", 2), ("IN2", 10)], "INT",
+        lambda v: (v[1], v[2], 1)[v[3]])
+    add("GT", binary, "BOOL", lambda v: v[1] > v[2])
+    add("GE", binary, "BOOL", lambda v: v[1] >= v[2])
+    add("LT", binary, "BOOL", lambda v: v[1] < v[2])
+    add("LE", binary, "BOOL", lambda v: v[1] <= v[2])
+    add("EQ", binary, "BOOL", lambda v: v[1] == v[2])
+    add("NE", binary, "BOOL", lambda v: v[1] != v[2])
+    add("NOT", [("IN", 8)], "BOOL", lambda v: not v[8])
+    add("AND", logical, "BOOL", lambda v: v[8] and v[9])
+    add("OR", logical, "BOOL", lambda v: v[8] or v[9])
+    add("XOR", logical, "BOOL", lambda v: v[8] != v[9])
+    add("EXPT", [("IN1", 4), ("IN2", 11)], "REAL", lambda v: v[4] ** 2)
+    for name, fn in (("SIN", math.sin), ("COS", math.cos), ("TAN", math.tan),
+                     ("ASIN", math.asin), ("ACOS", math.acos), ("ATAN", math.atan),
+                     ("SQRT", math.sqrt), ("LN", math.log), ("LOG", math.log10), ("EXP", math.exp)):
+        add(name, unary, "REAL", lambda v, fn=fn: fn(v[4]))
+    kinds = {"INT": 2, "REAL": 4, "DINT": 5, "UINT": 6, "UDINT": 7}
+    for source, ref in kinds.items():
+        for dest in kinds.keys() - {source}:
+            add(f"{source}_TO_{dest}", [("IN", ref)], dest,
+                lambda v, k=ref, to=dest: float(v[k]) if to == "REAL" else round(v[k]))
+    assert set(checked) == FUNCTION_NAMES
+    data = parse_ld(_xml("".join(body), _signals(inputs, outputs)))
+    rows = [(7, 3, 0, .25, 10, 11, 12, True, False),
+            (-8, 3, 1, .75, 20, 21, 22, False, True),
+            (4, 4, 2, .125, 30, 31, 32, True, True),
+            (2, 5, 1, .875, 15, 16, 17, False, False)]
+    frames = [dict(zip(inputs, row, strict=True)) for row in rows]
+    observed = _real_replay(real_toolchain, tmp_path, data["source"],
+                            {"inputs": inputs, "outputs": outputs}, frames)
+    for raw, sample in zip(rows, observed, strict=True):
+        for name, (target, expected) in checked.items():
+            value = expected((None, *raw))
+            if outputs[target] == "REAL":
+                assert sample[target] == pytest.approx(value, abs=2e-6), name
+            else:
+                assert sample[target] == value, name
+
+
+def _connected_graph():
+    # Read Total before updating it, fan out old Total over a connector.
+    # The graph is stored in reverse XML order to test explicit execution.
+    nodes = [
+        _value(1, "Total", order=1),
+        f'<connector localId="2" name="OldTotal">{_input(1)}</connector>',
+        '<continuation localId="3" name="oldtotal"><connectionPointOut/></continuation>',
+        '<continuation localId="4" name="OldTotal"><connectionPointOut/></continuation>',
+        _value(5, "Increment", order=2),
+        _box(6, "ADD", [("IN1", 3), ("IN2", 5)], order=3),
+        _destination(7, "Total", 6, order=4),
+        _destination(8, "Earlier", 4, order=5),
+        _value(9, "Total", order=6),
+        _value(10, "5", order=7),
+        _box(11, "GE", [("IN1", 9), ("IN2", 10)], order=8),
+        f'<coil localId="12" executionOrderId="9">{_input(11, pin="OUT")}<variable>High</variable></coil>',
+        f'<rightPowerRail localId="13">{_input(12)}</rightPowerRail>']
+    return _xml("".join(reversed(nodes)), _signals({"Increment": "DINT"},
+                {"Total": "DINT", "Earlier": "DINT", "High": "BOOL"}))
+
+
+def test_real_connected_graph_keeps_prewrite_values_and_reads_updated_coil(real_toolchain, tmp_path):
+    data = parse_ld(_connected_graph())
+    assert "DINT#5" in data["source"]
+    frames = [{"Increment": n} for n in (2, 3, 1, -4)]
+    rows = _real_replay(real_toolchain, tmp_path, data["source"],
+                        {k: data[k] for k in ("inputs", "outputs")}, frames)
+    assert [(s["Earlier"], s["Total"], s["High"]) for s in rows] == [
+        (0, 2, False), (2, 5, True), (5, 6, True), (6, 2, False)]
+
+
+def test_literal_backpropagation_nested_functions_and_case_insensitive_pins():
+    body = (_value(1, "5") + _value(2, "6") + _value(3, "2")
+            + _box(4, "add", [("in1", 1), ("In2", 2)], output="")
+            + _box(5, "DIV", [("IN1", (4, "OUT")), ("IN2", 3)])
+            + _destination(6, "Result", 5))
+    code = import_ld(_xml(body, _signals({}, {"Result": "UINT"})))
+    assert "LdValue4 := ADD(UINT#5, UINT#6);" in code
+    assert "LdValue5 := DIV(LdValue4, UINT#2);" in code
+    assert "Result := LdValue5;" in code
+
+
+def test_explicit_order_on_calls_and_assignments_with_fb_fanout():
+    # A single timer instance drives SEL and a coil. The latter two consumers
+    # read one Q. Their order must not move the call after the first consumer.
+    body = (f'<leftPowerRail localId="1"/><inVariable localId="2"><expression>T#20ms</expression></inVariable>'
+            f'<block localId="3" typeName="TON" instanceName="Delay" executionOrderId="1">'
+            f'<inputVariables><variable formalParameter="IN">{_input(1)}</variable>'
+            f'<variable formalParameter="PT">{_input(2)}</variable></inputVariables>'
+            '<outputVariables><variable formalParameter="Q"/><variable formalParameter="ET"/>'
+            '</outputVariables></block>'
+            + _value(4, "3") + _value(5, "5")
+            + _box(6, "SEL", [("G", (3, "Q")), ("IN0", 4), ("IN1", 5)], order=2)
+            + _destination(7, "Quantity", 6, order=3)
+            + f'<coil localId="8" executionOrderId="4">{_input(3, pin="Q")}<variable>Running</variable></coil>')
+    interface = _signals({}, {"Quantity": "INT", "Running": "BOOL"}) + (
+        '<localVars><variable name="Delay"><type><derived name="TON"/></type></variable></localVars>')
+    code = import_ld(_xml(body, interface))
+    assert code.count("Delay(") == 1 and code.count("Delay.Q") == 2
+    assert "SEL(Delay.Q, INT#3, INT#5)" in code
+    with pytest.raises(ValueError):
+        import_ld(_xml(body.replace('executionOrderId="1"', 'executionOrderId="5"'), interface))
+
+
+@pytest.mark.parametrize("before,after", [
+    ('name="oldtotal"', 'name="missing"'),
+    ('<continuation localId="3"', '<connector localId="3"'),
+    ('refLocalId="1"', 'refLocalId="3"'),
+    ('refLocalId="3"', 'refLocalId="2"'),
+    ('executionOrderId="1"', 'executionOrderId="10"'),
+    ('typeName="GE"', 'typeName="GT" instanceName="Fake"'),
+    ('typeName="GE"', 'typeName="Custom"'),
+    ('typeName="GE"', 'typeName="OR"'),
+    ('typeName="ADD"', 'typeName="AND"'),
+    ('typeName="ADD"', 'typeName="SEL"'),
+    ('typeName="ADD"', 'typeName="MOVE"'),
+    ('formalParameter="IN2"', 'formalParameter="IN1"'),
+    ('formalParameter="IN1"', 'formalParameter="EN"'),
+    ('formalParameter="OUT"', 'formalParameter="ENO"'),
+    ('<inOutVariables/>', '<inOutVariables><variable formalParameter="X"/></inOutVariables>'),
+    ('<expression>5</expression>', '<expression>INT#5</expression>'),
+    ('<expression>5</expression>', '<expression>5.25</expression>'),
+    ('<expression>5</expression>', '<expression>2147483648</expression>'),
+    ('<expression>5</expression>', '<expression>5); Total:=99; (*</expression>'),
+])
+def test_invalid_stateless_functions_and_connections_fail_closed(before, after):
+    xml = _connected_graph()
+    assert before in xml
+    with pytest.raises(ValueError):
+        import_ld(xml.replace(before, after))
+
+
+def test_ambiguous_comparison_requires_explicit_width_for_numeric_literals():
+    source = _xml(_value(1, "10") + _value(2, "20")
+                  + _box(3, "LT", [("IN1", 1), ("IN2", 2)]) + _destination(4, "Test", 3),
+                  _signals({}, {"Test": "BOOL"}))
+    with pytest.raises(ValueError, match="ambiguous"):
+        import_ld(source)
+    assert "(INT#10) < (INT#20)" in import_ld(source.replace(">10<", ">INT#10<"))
+
+
+def test_signature_interface_checks_selector_arity_and_conversions():
+    from plc_idf.ld_functions import function_pins, function_result
+    assert function_pins("MUX", 4) == ("K", "IN0", "IN1", "IN2")
+    assert function_result("SEL", ("BOOL", "UINT", "UINT")) == "UINT"
+    assert function_result("DINT_TO_REAL", ("DINT",)) == "REAL"
+    assert function_result("NE", ("INT", "INT")) == "BOOL"
+    for name, kinds in (("MUX", ["BOOL", "REAL", "REAL"]), ("ADD", ["INT", "DINT"]),
+                        ("MAX", ["INT"] * 33), ("MOD", ["REAL", "REAL"]),
+                        ("AND", ["INT", "INT"]), ("LE", ["BOOL", "BOOL"]),
+                        ("DELAY", ["INT"]), ("REAL_TO_INT", ["DINT"])):
+        with pytest.raises(ValueError):
+            function_result(name, kinds)

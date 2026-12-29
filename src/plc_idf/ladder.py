@@ -652,12 +652,18 @@ def to_svg(program: LadderProgram) -> str:
     return ET.tostring(root,encoding="unicode",xml_declaration=True)
 
 
-def export_ladder(source_text: str, program_name: str | None = None, *, extended=False) -> dict:
+def export_ladder(source_text: str, program_name: str | None = None, *, extended=False, typed=False) -> dict:
     """Return XML, SVG and a JSON model without writing files or contacting a PLC.
 
-    Arguments follow parse_boolean_st. Unsupported syntax or expansion raises
-    LadderError. Extended models specify source order and coil storage explicitly.
+    Default/extended modes follow parse_boolean_st. Typed mode uses the
+    separate scalar/block exporter with re-import checks. Modes are mutually
+    exclusive. Unsupported syntax, operands or expansion raise ValueError.
     """
+    if typed:
+        if extended:
+            raise LadderError("choose either typed or extended LD")
+        from .typed_ladder import export_typed
+        return export_typed(source_text, program_name)
     program = parse_boolean_st(source_text, program_name, extended=extended)
     model = {"schema":"plcidf.ladder.boolean.v1","program":program.name,"source_sha256":program.source_sha256,
         "variables":[{"name":v.name,"scope":v.scope,"initial":v.initial} for v in program.variables],
@@ -673,10 +679,10 @@ def export_ladder(source_text: str, program_name: str | None = None, *, extended
 
 
 def export_files(source_path: str | Path, output_dir: str | Path, *,
-                 program_name=None, extended=False) -> dict:
+                 program_name=None, extended=False, typed=False) -> dict:
     """Create three new offline artifacts; never overwrite source or old output.
 
-    program_name and extended follow parse_boolean_st. Validates the complete
+    program_name, extended and typed follow export_ladder. Validates the complete
     source/export before creating the output directory.
     Returns paths and explicit capability limits. Invalid source/path raises;
     execution never talks to a PLC or claims an application has been compiled.
@@ -684,7 +690,7 @@ def export_files(source_path: str | Path, output_dir: str | Path, *,
     source,output=Path(source_path),Path(output_dir)
     if output.exists() or output.is_symlink() or not output.parent.is_dir():
         raise FileExistsError("output-dir must be new under an existing parent")
-    result = export_ladder(source.read_text(encoding="utf-8-sig"), program_name, extended=extended)
+    result = export_ladder(source.read_text(encoding="utf-8-sig"), program_name, extended=extended, typed=typed)
     output.mkdir()
     outputs={}
     for filename,content in (("program.ld.xml",result["xml"]),("program.ld.svg",result["svg"]),
@@ -697,6 +703,9 @@ def export_files(source_path: str | Path, output_dir: str | Path, *,
               "device_compilation_verified":False,"device_access":False}
     if extended:
         report.update(extended=True, task_exported=False, source_cycle_ms=result["model"]["source_cycle_ms"])
+    if typed:
+        report.update(status="exported-offline-typed-ld", typed=True, task_exported=result["model"]["task_exported"],
+                      source_cycle_ms=result["model"]["source_cycle_ms"], reimport_checked=True)
     return report
 
 

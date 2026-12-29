@@ -181,6 +181,40 @@ class Document:
         finally:
             self.running.release()
 
+    def compare(self, text, revision, *, roundtrip=False):
+        """Compare every declared I/O on two fresh, isolated scenario runs.
+
+        Compare the saved revision to a draft, or the draft to ST imported
+        from its typed LD graph. Returns scan counts, identities, acceptance
+        status and the first observed difference. No disk source is replaced.
+        Refuse changed inputs or unbound results rather than infer equivalence.
+        """
+        original = self.read()
+        if original["revision"] != revision:
+            raise Conflict("已保存版本发生变化，请重新载入后对比。")
+        baseline = text if roundtrip else original["source"]
+        if roundtrip:
+            from .ladder_import import import_ld
+            text = import_ld(self.export_xml(text), program_name="MAIN",
+                             cycle_ms=self.manifest["task"]["cycle_ms"])
+        first = self.verify(baseline)
+        second = self.verify(text)
+        if self.read() != original:
+            raise Conflict("对比期间 ST 文件发生变化，请重新载入。")
+        return _compare_views(first, second, roundtrip)
+
+    def export_xml(self, text):
+        """Return a standalone LD document for a supported in-memory draft.
+
+        Local projects can declare inputs and outputs outside ST in the SDK
+        manifest. Preserve these explicit directions on exchange.
+        """
+        from .typed_ladder import export_typed
+        signals = None
+        if self.manifest["schema_version"] == 2:
+            signals = self.manifest.get("signals", vr.LEGACY_SIGNALS)
+        return export_typed(text, signals=signals)["xml"]
+
     def dispatch(self, body):
         """Run one allowlisted editor action on a supplied draft, returning JSON data."""
         from .edit_model import analyze, apply_edit
@@ -205,6 +239,12 @@ class Document:
             return self.save(source, body.get("revision"))
         if action == "verify":
             return self.verify(source)
+        if action == "export_ld":
+            return {"xml": self.export_xml(source)}
+        if action == "compare":
+            if self.backend is None or self.manifest["schema_version"] != 2:
+                raise ValueError("仅 edit --verify 可对比本地场景")
+            return self.compare(source, body.get("revision"), roundtrip=body.get("roundtrip") is True)
         if action == "change":
             if not isinstance(body.get("edit"), dict):
                 raise ValueError("缺少梯形图操作")
@@ -212,6 +252,41 @@ class Document:
         elif action != "analyze":
             raise ValueError("不支持的编辑操作")
         return {"source": source, "model": analyze(source)}
+
+
+def _compare_views(left, right, roundtrip):
+    """Compare validated replays, including scans between scenario assertions."""
+    a, b = left["view"], right["view"]
+    if (a["scenarios_sha256"] != b["scenarios_sha256"] or a["signals"] != b["signals"]
+            or a["cycle_ms"] != b["cycle_ms"] or len(a["traces"]) != len(b["traces"])):
+        raise Conflict("两次回放的场景、接口或任务周期不同，无法对比。")
+    if not a["signals"]["outputs"]:
+        raise ValueError("工程未声明输出接口，无法对比输出。")
+    names = [name.upper() for group in ("inputs", "outputs") for name in a["signals"][group]]
+    report = {"roundtrip": roundtrip, "scenarios_sha256": a["scenarios_sha256"], "cycle_ms": a["cycle_ms"],
+              "interfaces": len(names), "scans": 0, "differences": 0, "first": None,
+              "runs": [{**vr._hashes(item["view"]), "summary": item["summary"],
+                        "run_ids": [t["run_id"] for t in item["view"]["traces"]]} for item in (left, right)]}
+    for before, after in zip(a["traces"], b["traces"], strict=True):
+        if before["name"] != after["name"] or len(before["frames"]) != len(after["frames"]):
+            raise Conflict("两次回放的场景或帧数不同。")
+        for x, y in zip(before["frames"], after["frames"], strict=True):
+            if x["scan"] != y["scan"] or x["elapsed_ms"] != y["elapsed_ms"]:
+                raise Conflict("两次回放的扫描时刻不同。")
+            report["scans"] += 1
+            for name in names:
+                old, new = x["values"].get(name), y["values"].get(name)
+                if old is None or new is None:
+                    raise ValueError(f"接口 {name} 存在未知值，无法确认一致性。")
+                if type(old) is not type(new) or old != new:
+                    report["differences"] += 1
+                    if report["first"] is None:
+                        report["first"] = {"scenario": before["name"], "scan": x["scan"],
+                                           "elapsed_ms": x["elapsed_ms"], "signal": name,
+                                           "before": old, "after": new}
+    if not report["scans"]:
+        raise ValueError("没有可对比的扫描。")
+    return report
 
 
 def _stage(root, manifest, text):

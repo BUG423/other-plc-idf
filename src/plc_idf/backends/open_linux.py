@@ -215,11 +215,22 @@ void config_init__(void);
 void config_run__(unsigned long tick);
 TIME __CURRENT_TIME;
 BOOL __DEBUG = 0;
-/* The pinned MatIEC library declares its own math entry points instead of
- * calling libc directly. SQRT_REAL/SQRT_LREAL generated code
- * invokes this double-precision shim then narrows REAL results as generated.
- * This implements the host runtime contract only, without a device ABI claim. */
+/* The pinned MatIEC lib/C/iec_std_lib.h declares these double-precision
+ * host functions. MatIEC narrows REAL results and uses fmod even during
+ * REAL-to-integer conversions. Keep all shims in the hashed runner source.
+ * They bind the local math library only, with no device ABI assumptions. */
+double iec_lib_acos(double value) { return acos(value); }
+double iec_lib_asin(double value) { return asin(value); }
+double iec_lib_atan(double value) { return atan(value); }
+double iec_lib_cos(double value) { return cos(value); }
+double iec_lib_exp(double value) { return exp(value); }
+double iec_lib_fmod(double x, double y) { return fmod(x, y); }
+double iec_lib_log(double value) { return log(value); }
+double iec_lib_log10(double value) { return log10(value); }
+double iec_lib_pow(double base, double power) { return pow(base, power); }
+double iec_lib_sin(double value) { return sin(value); }
 double iec_lib_sqrt(double value) { return sqrt(value); }
+double iec_lib_tan(double value) { return tan(value); }
 static volatile sig_atomic_t stopping = 0;
 static const char *build_identity = NULL;
 @INPUT_DECLARATIONS@

@@ -85,12 +85,14 @@ def validate_value(value, type_name):
     return converted
 
 
-def structural_st_text(source):
+def structural_st_text(source, *, reject_strings=False):
     """Blank comments and quoted literals for limited structural checks.
 
     This is not a parser: the unchanged source still goes through MatIEC. It
     handles nested (* *) comments, // comments, and IEC $ string escapes so
     words inside comments/strings cannot masquerade as a PROGRAM or RESOURCE.
+    With reject_strings=True, raise ValueError on a quoted operand rather
+    than erasing it for consumers whose grammar excludes string literals.
     """
     result = list(source)
     index, length = 0, len(source)
@@ -116,6 +118,8 @@ def structural_st_text(source):
                 index += 1
             result[begin:index] = " " * (index - begin)
         elif source[index] in ("'", '"'):
+            if reject_strings:
+                raise ValueError("quoted operands are not supported here")
             begin, quote = index, source[index]
             index += 1
             while index < length:
