@@ -1,4 +1,4 @@
-"""Public ST project CLI: check, build, flash, run and observe one application.
+"""Develop one PLC application. Start with init, dev, verify and deploy.
 
 The built-in target is a local Linux/macOS MatIEC runtime. Device implementations
 belong to external applications through schema3 project adapters. A preview
@@ -45,12 +45,13 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--timeout", type=float, default=60, help="Adapter deadline in seconds")
 
     for name in ("new", "init"):
-        p = commands.add_parser(name, help="Create one local ST application")
+        p = commands.add_parser(name, help="Create a local ST application or an external target scaffold")
         p.add_argument("path", nargs="?", default=".")
         p.add_argument("--name")
-        p.add_argument("--template", choices=("counter", "motor", "structured", "bindings"), default="counter")
+        p.add_argument("--template", choices=("counter", "motor", "structured", "bindings"),
+                       help="Local project template (default: counter)")
         p.add_argument("--cycle-ms", type=int, default=20)
-        p.add_argument("--target", default="open-linux", choices=("open-linux",))
+        p.add_argument("--target", default="open-linux", help="open-linux or a new project adapter ID")
         common(p)
         p.set_defaults(handler=_cmd_new)
     p = commands.add_parser("check", help="Check the offline application contract")
@@ -75,8 +76,17 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--run-id", help="Local runtime execution ID")
         p.set_defaults(handler=_cmd_operation)
 
-    p = commands.add_parser("targets", help="List public target contracts without probing devices")
-    common(p)
+    p = commands.add_parser("deploy", help="Build, flash and start this project in order (preview by default)")
+    common(p, local=True, project=True, adapter=True)
+    p.add_argument("--no-start", action="store_true", help="Stop the workflow after application deployment")
+    p.add_argument("--watch", action="store_true", help="Attach the read-only ladder to the new run")
+    p.add_argument("--port", type=int, default=0, help="Loopback port for --watch (default: automatic)")
+    p.add_argument("--sample-ms", type=int, default=100, help="Local sample or monitor interval in ms")
+    p.add_argument("--duration", type=float, help="Local process lifetime in seconds (default: 600)")
+    p.add_argument("--trace", action="store_true", help="Instrument local ST statements")
+    p.set_defaults(handler=_cmd_deploy)
+    p = commands.add_parser("targets", help="Show profiles and the selected project's declared operations offline")
+    common(p, project=True)
     p.set_defaults(handler=_cmd_targets)
     p = commands.add_parser("toolchain", help="Validate or explicitly install the local compiler")
     common(p, local=True)
@@ -92,10 +102,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--report")
     p.add_argument("--timeout", type=float, default=5)
     p.set_defaults(handler=_cmd_verify)
-    for name, description in (("watch", "Read-only ST, ladder and timeline"),
+    for name, description in (("dev", "Open the live local editor, or edit an external target offline"),
+                              ("watch", "Read-only ST, ladder and timeline"),
                               ("edit", "Edit ST and ladder together in a local browser")):
         p = commands.add_parser(name, help=description)
-        p.add_argument("--trace", action="store_true", help="Record MAIN statement events with --verify")
+        if name == "dev":
+            p.add_argument("--no-trace", action="store_true", help="Disable local statement tracing")
+        else:
+            p.add_argument("--trace", action="store_true", help="Record local statement events with --verify or --live")
         common(p, local=True, project=True)
         mode = p.add_mutually_exclusive_group()
         mode.add_argument("--run-id", help="Observe an existing local runtime")
@@ -108,8 +122,11 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--output", type=Path, help="Create a new standalone replay HTML instead of serving")
             p.add_argument("--interfaces", action="store_true", help="Adapter I/O only, with no ST binding")
         else:
-            mode.add_argument("--live", action="store_true", help="Build and observe a fresh memory-only local runtime")
-            p.add_argument("--duration", type=float, default=600, help="Limit --live to 1..3600 seconds")
+            if name == "dev":
+                mode.add_argument("--offline", action="store_true", help="Edit without starting a runtime")
+            else:
+                mode.add_argument("--live", action="store_true", help="Build and observe a fresh memory-only local runtime")
+            p.add_argument("--duration", type=float, default=600, help="Limit a new local run to 1..3600 seconds")
         p.add_argument("--port", type=int, default=0, help="Loopback HTTP port, 0 selects a free port")
         p.add_argument("--sample-ms", type=int, default=250, help="Live observation interval in ms (100..10000)")
         p.add_argument("--timeout", type=float, default=5, help="Per adapter call or scenario deadline in seconds")
@@ -190,8 +207,14 @@ def _emit(args, result, *, target=None):
 
 def _cmd_new(args, cfg=None):
     path = _project_dir(args) if args.path == "." else Path(args.path).expanduser()
+    if args.target != "open-linux":
+        if args.template:
+            raise ValueError("--template selects local open-linux examples only")
+        from .workflow.scaffold import create_adapter_project
+        return _emit(args, create_adapter_project(path, target=args.target, name=args.name,
+                                                  cycle_ms=args.cycle_ms), target=args.target)
     return _emit(args, create_open_project(path, name=args.name,
-                 cycle_ms=args.cycle_ms, template=args.template).as_dict(), target="open-linux")
+                 cycle_ms=args.cycle_ms, template=args.template or "counter").as_dict(), target="open-linux")
 
 
 def _cmd_check(args, cfg=None):
@@ -306,9 +329,42 @@ def _open_manifest_path(value):
     return value
 
 
+def _cmd_deploy(args, cfg=None):
+    from .workflow.deploy import deploy_project
+    root, manifest, target = _selected_project(args)
+    if manifest is None:
+        raise ValueError("deploy requires a project with plcidf.json")
+    backend = _open_backend(args) if manifest["schema_version"] == 2 else None
+    result = deploy_project(root, manifest, backend, args)
+    if isinstance(result, int):
+        return result
+    if args.json:
+        return _emit(args, result, target=target)
+    deployment = result.get("deployment", result)
+    origin = "本机内存" if backend else "项目适配器"
+    title = "执行结果" if deployment["executed"] else "预览 · 未执行"
+    print(f"PLC-IDF · {target} · {origin} · {title}")
+    for step in deployment["steps"]:
+        print(f"  {step['operation']:<9} {step['status']}")
+    if deployment.get("run_id"):
+        print("  run_id   " + deployment["run_id"])
+    if result.get("error"):
+        print(f"  {result['status']} · {result['error']}")
+    return 0 if result["ok"] else 1
+
+
 def _cmd_targets(args, cfg=None):
-    return _emit(args, {"ok": True, "hardware_checked": False, "device_access": False,
-                       "profiles": list_profiles()})
+    report = {"ok": True, "hardware_checked": False, "device_access": False, "profiles": list_profiles()}
+    root = _project_dir(args)
+    if (root / "plcidf.json").is_file():
+        checked = check_any_project(root)
+        if not checked.ok:
+            raise ValueError("invalid project: " + "; ".join(item.message for item in checked.diagnostics))
+        from .targets import project_capabilities
+        report["project"] = project_capabilities(checked.manifest)
+    elif args.project or args.project_dir:
+        raise ValueError("project capabilities require plcidf.json")
+    return _emit(args, report)
 
 
 def _cmd_toolchain(args, cfg):
@@ -364,6 +420,16 @@ def _cmd_watch(args, cfg=None):
     if manifest is None:
         raise ValueError(f"{args.command} requires a project with plcidf.json")
     backend = _open_backend(args) if manifest["schema_version"] == 2 else None
+    if args.command == "dev":
+        # Only a memory-only project can auto-start. An external target
+        # defaults to offline editing. --execute authorizes monitor alone.
+        args.live = backend is not None and not any(
+            (args.offline, args.verify, args.replay, args.run_id, args.execute))
+        args.trace = (args.live or args.verify) and not args.no_trace
+        if args.live:
+            installed = backend.install()
+            if not installed["ok"]:
+                raise ValueError(f"{installed['error']}. Run plcidf toolchain --install or use dev --offline.")
     result = watch_project(root, manifest, backend, args)
     return result if isinstance(result, int) else _emit(args, result, target=target)
 

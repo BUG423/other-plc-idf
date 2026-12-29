@@ -124,6 +124,14 @@ def main():
         exchange = call("ladder", "export", bindings / "main.st", "--plcopen",
                         "--output-dir", work / "bindings-ld", "--json")
         assert exchange["reimport_checked"] and not exchange["device_access"]
+        plan = call("-C", bindings, "deploy", "--watch", "--json")
+        assert not plan["executed"] and [s["operation"] for s in plan["steps"]] == [
+            "build", "flash", "run", "monitor"]
+        starter = work / "adapter_demo"
+        assert call("init", starter, "--target", "example-controller", "--json")["scaffold"]
+        assert call("-C", starter, "targets", "--json")["project"]["default_dev_mode"] == "offline"
+        assert call("-C", starter, "deploy", "--json")["status"] == "preview"
+        assert not (starter / "build").exists()
         missing = work / "missing-toolchain"
         assert call("-C", project, "doctor", "--toolchain-dir", missing, "--json", expected=1)["status"] == "unavailable"
         assert not missing.exists() and not (project / "build").exists()
@@ -165,6 +173,14 @@ def main():
                                          args.toolchain_dir.expanduser().resolve(), "--json")
             assert bindings_verification["ok"] and bindings_verification["build"]["trace_sites"]
             assert bindings_verification["summary"]["assertions_passed"] == 63
+            local = call("-C", bindings, "deploy", "--execute", "--duration", 15,
+                         "--toolchain-dir", args.toolchain_dir.expanduser().resolve(), "--json")
+            try:
+                assert local["sample"]["values"]["COUNTER"] > 0 and not local["device_access"]
+                observed = call("-C", bindings, "monitor", "--run-id", local["run_id"], "--json")
+                assert observed["build_hash"] == local["build_hash"]
+            finally:
+                call("-C", bindings, "stop", "--run-id", local["run_id"], "--json")
         report = {"schema": "plcidf.public-distribution-check.v1", "result": "passed",
                   "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                   "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),

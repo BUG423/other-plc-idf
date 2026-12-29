@@ -236,10 +236,12 @@ def watch_project(root, manifest, backend, args):
     """Run a CLI watch session, or return its preview / new HTML file receipt.
 
     root is a checked project directory. Only --verify creates a new local
-    execution. Polling intervals are in ms, call deadlines in seconds.
+    execution in a read-only view. Editors may also explicitly launch a
+    local session, which is the default for dev on a memory-only project.
+    Polling intervals are in ms, call deadlines in seconds.
     Invalid inputs raise ValueError, file/socket failures raise OSError.
     """
-    editing = args.command == "edit"
+    editing = args.command in ("edit", "dev")
     interfaces = getattr(args, "interfaces", False)
     live = getattr(args, "live", False)
     if interfaces and (backend is not None or editing):

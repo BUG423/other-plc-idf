@@ -45,7 +45,8 @@ _PROFILES = {
         # the concrete compiler (gcc on Linux, Apple clang on macOS) is recorded
         # in each build manifest so existing project manifests keep validating.
         "matiec-gcc", "plcidf-local-scan", "Linux or macOS", ("local-filesystem",),
-        ("new", "check", "build", "clean", "flash", "run", "stop", "monitor", "watch", "edit", "doctor", "verify"),
+        ("new", "check", "build", "clean", "flash", "run", "stop", "monitor", "watch", "edit", "doctor",
+         "verify", "dev", "deploy"),
         ("Local runtime only; no physical I/O provider or remote device deployment",
          "Functional scan execution does not validate hard real-time deadlines",
          "Local executables (ELF on Linux, Mach-O on macOS) are not device firmware",
@@ -68,6 +69,26 @@ def get_profile(name: str) -> TargetProfile:
 
 def list_profiles() -> list[dict]:
     return [profile.as_dict() for profile in _PROFILES.values()]
+
+
+def project_capabilities(manifest: dict) -> dict:
+    """Describe a checked project manifest without loading code or probing I/O.
+
+    Return the target ID, declared operations and prerequisites for the default
+    deployment plan. A scaffold exposes inert routes. No declaration proves
+    that a compiler, device, transport or current sample is available.
+    """
+    local = manifest["schema_version"] == 2
+    target = manifest["profile_id"] if local else manifest["target"]["id"]
+    operations = list(get_profile(target).operations if local else manifest["target"]["operations"])
+    steps = ["build", "flash", "run"]
+    missing = [op for op in steps if op not in operations]
+    return {"name": manifest["name"], "target": target,
+            "profile": "open-linux" if local else "project-adapter",
+            "scaffold": not local and manifest["target"].get("scaffold") is True,
+            "operations": operations, "deploy_steps": steps, "missing_steps": missing,
+            "can_preview_deploy": not missing, "monitor_declared": "monitor" in operations,
+            "default_dev_mode": "live" if local else "offline", "hardware_checked": False}
 
 
 @dataclass(frozen=True)

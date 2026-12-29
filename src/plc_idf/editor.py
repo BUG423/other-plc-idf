@@ -482,22 +482,16 @@ def _post(handler, route, document):
 def _launch_local(root, manifest, backend, args, expected):
     """Compile the confirmed disk revision and return its own local reader."""
     from .watch import _project, _local_reader
+    from .workflow.local import deploy_local
     data = _project(root, manifest, "live")
     if data["source"] != expected:
         raise Conflict("ST 在编译前发生变化，请重新载入")
     data["interval_ms"] = args.sample_ms
-    built = backend.build(root / manifest["source"], root / ".plcidf" / "build",
-                          cycle_ms=data["cycle_ms"], signals=manifest.get("signals"), trace=args.trace)
-    if not built.get("ok"):
-        raise ValueError(str(built.get("diagnostics") or built.get("error") or "编译未完成")[:1200])
-    if built["source_sha256"] != data["source_sha256"]:
-        raise Conflict("ST 在编译期间发生变化，请重新载入")
-    release = backend.deploy(built["manifest_path"], execute=True)
-    if not release.get("ok"):
-        raise ValueError("本地部署失败")
-    run = backend.run(release["manifest_path"], duration_s=args.duration, sample_interval_ms=args.sample_ms)
+    run = deploy_local(root, manifest, backend, execute=True, build_dir=root / ".plcidf" / "build",
+                       duration_s=args.duration, sample_ms=args.sample_ms, trace=args.trace,
+                       expected_source=expected)
     if not run.get("ok"):
-        raise ValueError("本地运行未确认，状态为 " + str(run.get("status")))
+        raise ValueError(f"本地 {run['stage']} 未完成 · {run['error']}")
     read = _local_reader(data, backend, run["run_id"])
 
     def sample():
@@ -574,11 +568,14 @@ def serve_editor(root, manifest, backend, data, reader, args):
                 restart(document.initial)
             else:
                 install(data, reader)
-            receipt = {"ok": True, "command": "edit", "url": url, "status": "serving", "mode": data["mode"],
+            receipt = {"ok": True, "command": args.command, "url": url, "status": "serving", "mode": data["mode"],
                        "target": data["target"], "device_access": "unknown" if data["mode"] == "adapter" else False}
             if local:
-                receipt["run_id"] = data["run_id"]
-            print(_encode(receipt) if args.json else f"PLC-IDF · 双向编辑   {url}   (Ctrl+C 关闭)", flush=True)
+                receipt.update(run_id=data["run_id"], source_sha256=data["source_sha256"],
+                               build_hash=data.get("build_hash"), cycle_ms=data["cycle_ms"])
+            mode = {"live": "本机运行", "replay": "场景回放", "offline": "离线编辑", "adapter": "适配器监视"}
+            print(_encode(receipt) if args.json else
+                  f"PLC-IDF · {data['target']} · {mode[data['mode']]}   {url}   (Ctrl+C 关闭)", flush=True)
             server.serve_forever(poll_interval=.2)
         except KeyboardInterrupt:
             pass

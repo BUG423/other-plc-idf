@@ -139,12 +139,14 @@ def _server(port, *, editor=None):
     return server, f"http://127.0.0.1:{server.server_port}{route}"
 
 
-def present(data, reader, *, port, output, as_json):
+def present(data, reader, *, port, output, as_json, bound=None, deployment=None):
     """Serve a read-only view until Ctrl-C, or create one new replay HTML.
 
     data contains source, network structure and project signal types. reader
     reads a live sample or is None for a replay. port=0 uses an ephemeral TCP
     port. A file export returns a receipt, serving prints one startup notice.
+    An optional (server, URL) pair reserves the port before deployment. The
+    deployment receipt is for the terminal alone, never the HTTP payload.
     """
     receipt = {"ok": True, "command": "watch", "mode": data["mode"], "read_only": True,
                "target": data["target"], "source_sha256": data["source_sha256"],
@@ -159,7 +161,10 @@ def present(data, reader, *, port, output, as_json):
             stream.write(page)
         return {**receipt, "status": "exported", "output": str(output.resolve())}
 
-    server, url = _server(port)
+    server, url = bound or _server(port)
+    if deployment is not None:
+        receipt.update(command="deploy", deployment=deployment, run_id=deployment["run_id"],
+                       read_only=False, monitor_read_only=True)
     with server:
         # Resolve port conflicts before the very first trusted monitor call.
         feed = server.feed = _Feed(data, reader)
@@ -169,8 +174,9 @@ def present(data, reader, *, port, output, as_json):
             worker.start()
         if not receipt["ok"] and not as_json:
             print("场景断言失败，可在页面中回看。", file=sys.stderr)
+        identity = f" · {data['target']} · {deployment['run_id']}" if deployment else ""
         print(_encode({**receipt, "status": "serving", "url": url}) if as_json else
-              f"PLC-IDF · 只读监视   {url}   (Ctrl+C 关闭页面服务)", flush=True)
+              f"PLC-IDF · 只读监视{identity}   {url}   (Ctrl+C 仅关闭监视)", flush=True)
         try:
             server.serve_forever(poll_interval=.2)
         except KeyboardInterrupt:
