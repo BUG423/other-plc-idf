@@ -189,9 +189,9 @@ def _profile(source, cycle_ms, signals=None):
 RUNNER_C = r'''
 #define _POSIX_C_SOURCE 200809L
 #ifdef __APPLE__
-#define _DARWIN_C_SOURCE
+/* Stay in the POSIX namespace. Darwin's extra math macros (e.g. HUGE)
+ * can otherwise rewrite valid upper-case fields in MatIEC's POUS.h. */
 #include <mach/mach_time.h>
-#include <pthread/qos.h>
 #endif
 #include <stdio.h>
 #include <stdint.h>
@@ -352,9 +352,6 @@ int main(int argc, char **argv) {
     }
 #ifdef __APPLE__
     if (mach_timebase_info(&tick_ratio) != KERN_SUCCESS || !tick_ratio.numer || !tick_ratio.denom) return 4;
-    /* Only the live scan thread requests user-initiated scheduling. This is a
-     * best-effort hint, never a real-time guarantee or a change to ST policy. */
-    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 #endif
     const uint64_t start = monotonic_ns();
     const uint64_t duration_ns = (uint64_t)(duration * 1000000000.0);
@@ -1051,7 +1048,7 @@ class OpenLinuxBackend:
         return {"ok": False, "status": "unverified", "run_id": run_id, "error": "no runtime sample within startup timeout"}
 
     def replay(self, release_manifest, frames, timeout_s=5):
-        """Execute one deterministic IEC scan per frame in a fresh deployed ELF.
+        """Execute one deterministic IEC scan per frame in a fresh local process.
 
         The first scan uses IEC time 0; following scans add exactly cycle_ms.
         Inputs omitted by a frame retain their previous input image, initially

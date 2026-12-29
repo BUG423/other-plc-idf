@@ -146,22 +146,41 @@ def built(real_backend, tmp_path):
     return result
 
 
+def _await_exit(backend, run_id, timeout_s=5):
+    """Wait for both process exit and reaping, bounded even on a stalled host."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        observed = backend.monitor(run_id)
+        if not observed["process_alive"] and observed["exit_code"] is not None:
+            return observed
+        if time.monotonic() >= deadline:
+            pytest.fail(f"Runtime did not exit within {timeout_s}s: {observed}")
+        time.sleep(.025)
+
+
 def test_real_st_runs_then_completes(real_backend, built):
     preview = real_backend.deploy(built["manifest_path"])
     assert preview["status"] == "preview"
     assert not real_backend.state_dir.exists()
     deployed = real_backend.deploy(built["manifest_path"], execute=True)
-    started = real_backend.run(deployed["manifest_path"], duration_s=.65, sample_interval_ms=20)
+    # Verify the exact [0, 650 ms) sequence with the real compiled ST, using
+    # the IEC clock so that host preemption cannot remove a test vector.
+    replay = real_backend.replay(deployed["manifest_path"], [{} for _ in range(33)])
+    assert replay["ok"], replay
+    assert [(row["elapsed_ns"], row["counter"], row["heartbeat"]) for row in replay["samples"]] == [
+        (i * 20_000_000, i + 1, bool(((i + 1) // 10) % 2)) for i in range(33)]
+
+    # A live runner skips missed deadlines. Allow enough wall time for the
+    # same minimum number of actual scans on shared macOS runners.
+    started = real_backend.run(deployed["manifest_path"], duration_s=2.5, sample_interval_ms=20)
     assert started["ok"] and started["sample"]["counter"] >= 1
-    deadline = time.monotonic() + 3
-    while time.monotonic() < deadline:
-        current = real_backend.monitor(started["run_id"])
-        if current["status"] == "completed":
-            break
-        time.sleep(.025)
-    assert current["ok"] and current["status"] == "completed"
-    assert current["sample"]["counter"] == current["sample"]["scan_count"] >= 25
+    current = _await_exit(real_backend, started["run_id"])
+    assert current["ok"] and current["status"] == "completed" and current["exit_code"] == 0, current
+    assert current["sample"]["counter"] == current["sample"]["scan_count"] >= 25, current
+    assert current["sample"]["elapsed_ns"] >= 2_500_000_000
     samples = [json.loads(line) for line in Path(current["samples_path"]).read_text().splitlines()]
+    assert all(row["counter"] == row["scan_count"] and row["cycle_ns"] == 20_000_000 for row in samples)
+    assert all(row["elapsed_ns"] >= (row["scan_count"] - 1) * row["cycle_ns"] for row in samples)
     assert {row["heartbeat"] for row in samples} == {True, False}
     assert all(row["program_hash"] == built["program_hash"] for row in samples)
     assert current["quality"]["execution"] == "actual-matiec-generated-code"
@@ -316,11 +335,13 @@ def test_real_abnormal_exit_does_not_promote_last_running_sample(real_backend, t
     built = real_backend.build(source, tmp_path / "builds", cycle_ms=20)
     assert built["ok"], built
     deployed = real_backend.deploy(built["manifest_path"], execute=True)
-    started = real_backend.run(deployed["manifest_path"], duration_s=.1, sample_interval_ms=20)
+    # The hang starts in scan 2. A heavily preempted process can legitimately
+    # complete a 100 ms run after just scan 1 without ever reaching the hang.
+    started = real_backend.run(deployed["manifest_path"], duration_s=1, sample_interval_ms=20)
     assert started["ok"] and started["sample"]["state"] == "running"
-    time.sleep(1.25)
-    observed = real_backend.monitor(started["run_id"])
-    assert not observed["ok"] and observed["status"] == "faulted"
+    observed = _await_exit(real_backend, started["run_id"], timeout_s=4)
+    assert not observed["ok"] and observed["status"] == "faulted", observed
+    assert observed["exit_code"] == -signal.SIGKILL and observed["sample"]["scan_count"] == 1
     assert not observed["process_alive"] and observed["sample"]["state"] == "running"
 
 
@@ -332,8 +353,7 @@ def test_real_source_change_changes_executed_behavior(real_backend, built, tmp_p
     deployed = real_backend.deploy(changed["manifest_path"], execute=True)
     started = real_backend.run(deployed["manifest_path"], duration_s=.15, sample_interval_ms=20)
     try:
-        time.sleep(.2)
-        observed = real_backend.monitor(started["run_id"])
+        observed = _await_exit(real_backend, started["run_id"])
         assert observed["ok"] and observed["status"] == "completed"
         assert observed["sample"]["counter"] == 3 * observed["sample"]["scan_count"]
     finally:

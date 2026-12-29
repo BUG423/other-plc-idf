@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import signal
 import time
 
 import pytest
@@ -102,6 +103,25 @@ def released(backend, tmp_path):
     return build_release(backend, tmp_path)
 
 
+def _observe_until(backend, run_id, ready, *, timeout_s=2):
+    """Wait for actual scan/exit evidence on a best-effort local scheduler."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        report = backend.monitor(run_id)
+        if ready(report):
+            return report
+        if time.monotonic() >= deadline:
+            pytest.fail(f"monitor condition not observed after {timeout_s}s: {report}")
+        time.sleep(.02)
+
+
+def _completed_run(backend, run_id):
+    # The terminal sample is flushed before the child exits. Wait for both
+    # so an appended malformed sample cannot race a later runtime write.
+    return _observe_until(backend, run_id, lambda report: (
+        report["ok"] and report["status"] == "completed" and not report["process_alive"]))
+
+
 def test_true_interlock_real_threshold_ton_and_initial_retention(backend, released):
     build, deployed = released
     frames = [{}, {"START": True, "LEVEL": 11.0}, {}, {}, {}, {"PERMIT": False}, {"START": False}]
@@ -129,8 +149,8 @@ def test_generic_realtime_run_monitor_stop(backend, released):
     _, deployed = released
     started = backend.run(deployed["manifest_path"], duration_s=3, sample_interval_ms=20)
     assert started["ok"] and started["sample"]["values"]["MOTOR"] is False
-    time.sleep(.08)
-    observed = backend.monitor(started["run_id"])
+    observed = _observe_until(backend, started["run_id"], lambda report: (
+        report["ok"] and report["sample"]["scan_count"] > 1))
     assert observed["ok"] and observed["sample"]["scan_count"] > 1
     stopped = backend.stop(started["run_id"])
     assert stopped["ok"] and stopped["status"] == "stopped"
@@ -195,13 +215,25 @@ def test_all_integer_signal_types_real_c_execution(backend, tmp_path):
                                                     "OI": -32768, "OD": -2147483648, "OU": 65535, "OUD": 4294967295}
 
 
-def test_nonreturning_scan_replay_is_killed_with_timeout(backend, tmp_path):
+def test_nonreturning_scan_replay_is_killed_with_timeout(backend, tmp_path, monkeypatch):
     source = SOURCE.replace("MOTOR := START AND PERMIT;", "WHILE TRUE DO MOTOR := FALSE; END_WHILE;")
     _, release = build_release(backend, tmp_path, source)
-    before = time.monotonic()
+    # The host may spend seconds validating a fresh Mach-O during the startup
+    # probe. Measure the execution bound from the end of that real probe.
+    prewarm = runtime_module._prewarm_executable
+    before = None
+
+    def timed_prewarm(*args, **kwargs):
+        nonlocal before
+        result = prewarm(*args, **kwargs)
+        before = time.monotonic()
+        return result
+
+    monkeypatch.setattr(runtime_module, "_prewarm_executable", timed_prewarm)
     result = backend.replay(release["manifest_path"], [{}], timeout_s=.1)
     assert not result["ok"] and result["status"] == "timeout"
-    assert result["returncode"] != 0 and time.monotonic() - before < 2
+    assert result["returncode"] == -signal.SIGKILL
+    assert before is not None and time.monotonic() - before < 2
 
 
 def test_nonfinite_output_never_becomes_valid_replay_or_monitor(backend, tmp_path):
@@ -212,8 +244,7 @@ def test_nonfinite_output_never_becomes_valid_replay_or_monitor(backend, tmp_pat
     assert "non-finite" in str(result["errors"])
     run = backend.run(release["manifest_path"], duration_s=.1, sample_interval_ms=20)
     assert not run["ok"] and run["status"] == "sample-unverified"
-    time.sleep(.15)
-    observed = backend.monitor(run["run_id"])
+    observed = _observe_until(backend, run["run_id"], lambda report: not report["process_alive"])
     assert not observed["ok"] and observed["sample"]["values"]["ECHO"] is None
 
 
@@ -245,8 +276,7 @@ def test_every_replay_sample_identity_is_checked(backend, released, monkeypatch)
     ("state", "pretend-success"), ("values_valid", False)])
 def test_malformed_latest_sample_fails_closed(backend, released, field, value):
     run = backend.run(released[1]["manifest_path"], duration_s=.02, sample_interval_ms=20)
-    time.sleep(.06)
-    observed = backend.monitor(run["run_id"])
+    observed = _completed_run(backend, run["run_id"])
     sample = observed["sample"]
     sample[field] = value
     with Path(observed["samples_path"]).open("a") as out:
@@ -257,8 +287,7 @@ def test_malformed_latest_sample_fails_closed(backend, released, field, value):
 
 def test_python_nan_json_is_not_accepted_as_a_valid_observation(backend, released):
     run = backend.run(released[1]["manifest_path"], duration_s=.02, sample_interval_ms=20)
-    time.sleep(.06)
-    observed = backend.monitor(run["run_id"])
+    observed = _completed_run(backend, run["run_id"])
     sample = observed["sample"]
     sample["values"]["LEVEL"] = math.nan
     with Path(observed["samples_path"]).open("a") as out:
