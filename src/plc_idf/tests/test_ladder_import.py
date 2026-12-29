@@ -363,7 +363,9 @@ def test_real_all_stateless_instructions_in_one_graph(real_toolchain, tmp_path):
         add(name, unary, "REAL", lambda v, fn=fn: fn(v[4]))
     kinds = {"INT": 2, "REAL": 4, "DINT": 5, "UINT": 6, "UDINT": 7}
     for source, ref in kinds.items():
-        for dest in kinds.keys() - {source}:
+        for dest in kinds:
+            if dest == source:
+                continue
             add(f"{source}_TO_{dest}", [("IN", ref)], dest,
                 lambda v, k=ref, to=dest: float(v[k]) if to == "REAL" else round(v[k]))
     assert set(checked) == FUNCTION_NAMES
@@ -497,3 +499,55 @@ def test_signature_interface_checks_selector_arity_and_conversions():
                         ("DELAY", ["INT"]), ("REAL_TO_INT", ["DINT"])):
         with pytest.raises(ValueError):
             function_result(name, kinds)
+
+
+def test_real_wide_counters_and_mat_iec_control_blocks(real_toolchain, tmp_path):
+    """Use MatIEC's library blocks with explicit 20 ms timing and a reset scan.
+
+    The analog ramp, integral and derivative use unitless test inputs. PID
+    stays in manual mode. This verifies wiring and state, not a tuned loop.
+    """
+    inputs = {"Pulse": "BOOL", "Clear": "BOOL", "Level": "REAL"}
+    values = ["Pulse", "Clear", "Level", "FALSE", "TRUE", "REAL#0.0", "REAL#1.0",
+              "T#20ms", "T#40ms", "DINT#3", "UDINT#3", "REAL#0.25"]
+    body = [_value(i, value) for i, value in enumerate(values, 1)]
+    locals_, outputs = [], {}
+
+    def fb(name, pins, output, target, kind):
+        key = 20 + len(outputs) * 2
+        instance = f"Unit{key}"
+        locals_.append(f'<variable name="{instance}"><type><derived name="{name}"/></type></variable>')
+        box = _box(key, name, pins.items(), output=output)
+        body.append(box.replace("<block ", f'<block instanceName="{instance}" '))
+        body.append(_destination(key + 1, target, key, pin=output))
+        outputs[target] = kind
+
+    for width, pv in (("DINT", 10), ("UDINT", 11)):
+        fb("CTU_" + width, {"CU": 1, "R": 2, "PV": pv}, "CV", "Up" + width, width)
+        fb("CTD_" + width, {"CD": 1, "LD": 2, "PV": pv}, "CV", "Down" + width, width)
+        fb("CTUD_" + width, {"CU": 1, "CD": 4, "R": 2, "LD": 4, "PV": pv},
+           "CV", "Both" + width, width)
+    fb("HYSTERESIS", {"XIN1": 3, "XIN2": 7, "EPS": 12}, "Q", "Band", "BOOL")
+    fb("SEMA", {"CLAIM": 1, "RELEASE": 2}, "BUSY", "Held", "BOOL")
+    fb("RAMP", {"RUN": 1, "X0": 6, "X1": 7, "TR": 9, "CYCLE": 8}, "XOUT", "Rise", "REAL")
+    fb("INTEGRAL", {"RUN": 5, "R1": 2, "XIN": 7, "X0": 6, "CYCLE": 8}, "XOUT", "Area", "REAL")
+    fb("DERIVATIVE", {"RUN": 1, "XIN": 3, "CYCLE": 8}, "XOUT", "Rate", "REAL")
+    fb("PID", {"AUTO": 4, "PV": 3, "SP": 6, "X0": 7, "KP": 7, "TR": 7, "TD": 6, "CYCLE": 8},
+       "XOUT", "Manual", "REAL")
+    interface = _signals(inputs, outputs) + "<localVars>" + "".join(locals_) + "</localVars>"
+    data = parse_ld(_xml("".join(body), interface))
+    frames = [dict(Pulse=p, Clear=c, Level=n) for p, c, n in (
+        (False, True, 0.), (True, False, 2.), (True, False, 1.), (True, False, .5),
+        (False, False, .5), (True, False, 1.), (False, True, 0.))]
+    rows = _real_replay(real_toolchain, tmp_path, data["source"],
+                        {"inputs": inputs, "outputs": outputs}, frames)
+    for width in ("DINT", "UDINT"):
+        for direction in ("Up", "Both"):
+            assert [s[direction + width] for s in rows] == [0, 1, 1, 1, 1, 2, 0]
+        assert [s["Down" + width] for s in rows] == [3, 2, 2, 2, 2, 1, 3]
+    assert [r["Held"] for r in rows] == [False, True, True, True, True, True, False]
+    assert [r["Band"] for r in rows] == [False, True, True, False, False, False, False]
+    assert [r["Area"] for r in rows] == pytest.approx([0., .02, .04, .06, .08, .10, 0.])
+    assert [r["Rise"] for r in rows] == pytest.approx([0., 0., .5, 1., 0., 0., 0.])
+    assert rows[1]["Rate"] == pytest.approx(30.)
+    assert all(r["Manual"] == pytest.approx(1.) for r in rows)

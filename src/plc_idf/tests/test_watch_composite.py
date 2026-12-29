@@ -27,6 +27,7 @@ def test_nested_instance_source_rows_and_main_networks():
     for block in networks[-3:-1]:
         assert block["block"] == "WRAPPER"
         assert block["inputs"] == ["OK"] and block["results"] == ["OUT_OK"]
+        assert block["pin_types"] == {"OK": "BOOL", "OUT_OK": "BOOL"}
     assert networks[-2]["pins"] == {"OK": "NOT GO"}
     assert _refs(graph, COMPOSITES, "SENSOR.V[0] := DATA[-1];") == ["SENSOR.V[0]", "DATA[-1]"]
     assert _refs(graph, COMPOSITES, "ANS := EDGE.Q;") == [

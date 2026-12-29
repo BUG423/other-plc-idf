@@ -15,38 +15,38 @@ import re
 from .backends.watch import BLOCK_PINS, WATCH_TYPES
 from .ladder import Expr, LadderError, _paths
 from .open_contract import _RESERVED, structural_st_text
+from .watch_expression import _Expressions, _Unsupported, _require
 
 
 _NAME = r"[a-z_]\w*"
 _INDEX = r"(?:[+-]\s*)?\d+(?:_\d+)*"
 _SUBSCRIPT = rf"\[\s*{_INDEX}(?:\s*,\s*{_INDEX})*\s*\]"
 _ACCESS = rf"{_NAME}(?:\s*(?:\.\s*{_NAME}|{_SUBSCRIPT}))*"
-_NUMBER = r"\d+(?:\.\d+)?(?:e[+-]?\d+)?"
+_DECIMAL = r"\d+(?:_\d+)*(?:\.\d+)?(?:e[+-]?\d+)?"
+_RADIX = r"(?:2\#[01]+(?:_[01]+)*|8\#[0-7]+(?:_[0-7]+)*|16\#[a-f0-9]+(?:_[a-f0-9]+)*)"
+_NUMBER = rf"(?:(?:u?[sd]?int|byte|d?word|l?real)\#[+-]?)?(?:{_RADIX}|{_DECIMAL})"
 _DURATION = r"(?:time|t)\#(?:\d+(?:\.\d+)?(?:ms|s|m|h|d))+"
-_TOKEN = re.compile(
-    rf"{_DURATION}|\d+(?:_\d+)+|{_NUMBER}|{_ACCESS}|:=|=>|<>|<=|>=|\.\.|\S",
-    re.I | re.ASCII)
+_TOKEN = re.compile(rf"{_DURATION}|{_NUMBER}|{_ACCESS}|:=|=>|<>|<=|>=|\.\.|\*\*|\S",
+                    re.I | re.ASCII)
+# Fold a computed subscript into a single source span for precise text edits.
+# Keep the original lexer for source-row links and type declaration bounds.
+_INDEX_CHAR = r"[a-z0-9_#.,\s+\-*/()]"
+_BRACKET = rf"\[{_INDEX_CHAR}+\]"
+for _ in range(3):
+    _BRACKET = rf"\[(?:{_INDEX_CHAR}|{_BRACKET})+\]"
+_COMPONENT = re.compile(rf"\s*(?:\.\s*({_NAME})|({_BRACKET}))", re.I | re.ASCII)
+_PATH = rf"(?!ARRAY\b){_NAME}(?:{_COMPONENT.pattern})*"
+_EXPANDED = re.compile(rf"{_DURATION}|{_NUMBER}|{_PATH}|{_NAME}|:=|=>|<>|<=|>=|\.\.|\*\*|\S",
+                       re.I | re.ASCII)
 _LITERAL = re.compile(rf"{_DURATION}|{_NUMBER}", re.I | re.ASCII)
 _IDENT = re.compile(_NAME, re.I | re.ASCII)
 _REFERENCE = re.compile(_ACCESS, re.I | re.ASCII)
 _COORDINATE = re.compile(r"(?<=[\[,])[+-]?\d[\d_]*", re.ASCII)
 _SECTIONS = ("VAR", "VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT", "VAR_TEMP")
-_PRECEDENCE = {"OR": 1, "XOR": 2, "AND": 3, "&": 3, "=": 4, "<>": 4,
-               "<": 5, ">": 5, "<=": 5, ">=": 5, "+": 6, "-": 6,
-               "*": 7, "/": 7, "MOD": 7}
 _ALWAYS = Expr("literal", True)
 # Output names of the supported MatIEC lib/*_st.txt standard blocks. Their
 # other public pins remain inputs even if an argument is omitted at a call.
 _OUTPUTS = {"Q", "Q1", "ET", "CV", "QU", "QD", "XOUT", "BUSY"}
-
-
-class _Unsupported(ValueError):
-    """Use ST instead of guessing a rung or a control-flow boundary."""
-
-
-def _require(condition):
-    if not condition:
-        raise _Unsupported
 
 
 def _and(left, right):
@@ -56,23 +56,27 @@ def _and(left, right):
 def _word(token):
     """Use runtime path spelling while retaining the token's original span."""
     word = token.group().upper()
-    if "[" in word or "." in word:
+    if ("[" in word or "." in word) and _REFERENCE.fullmatch(word):
         word = "".join(word.split())
         # Oversized coordinates stay unmatched. Never convert unbounded digits.
         word = _COORDINATE.sub(lambda m: str(int(m[0])) if len(m[0]) <= 24 else m[0], word)
     return word
 
 
-class _Model:
-    def __init__(self, source):
+class _Model(_Expressions):
+    def __init__(self, source, *, dynamic=True):
         self.source = source
         self.code = structural_st_text(source)
-        self.tokens = list(_TOKEN.finditer(self.code))
+        self.dynamic = dynamic
+        self.tokens = list((_EXPANDED if dynamic else _TOKEN).finditer(self.code))
         self.words = [_word(m) for m in self.tokens]
         self.at = 0
         self.first, self.last = 0, len(self.words)
         self.declared = False
         self.types = {}
+        self.arrays = {}
+        self.user_functions = {self.words[i+1] for i, word in enumerate(self.words[:-1])
+                               if word == "FUNCTION"}
         self.block_pins = dict(BLOCK_PINS)
         self.block_outputs = {name: _OUTPUTS.intersection(pins) for name, pins in BLOCK_PINS.items()}
         self.fb_ranges, self.instances, self.private = {}, {}, {}
@@ -86,6 +90,8 @@ class _Model:
     def inherit_types(self, parent):
         """Read an expression using an already parsed program's source types."""
         self.types = parent.types
+        self.arrays = parent.arrays
+        self.user_functions = parent.user_functions
         self.block_pins = parent.block_pins
         self.block_outputs = parent.block_outputs
 
@@ -109,18 +115,21 @@ class _Model:
                   if block in self.instances and self.declared]
         scopes.append((self.first, self.last, [""], self.types))
         for first, end, instances, scope in scopes:
-            for index in range(first, end):
-                word = self.words[index]
+            if first >= end:
+                continue
+            tokens = list(_TOKEN.finditer(self.code, self.tokens[first].start(), self.tokens[end-1].end()))
+            words = [_word(m) for m in tokens]
+            for index, word in enumerate(words):
                 if len(word) > 128 or not _REFERENCE.fullmatch(word):
                     continue
-                previous = self.words[index - 1] if index > first else ""
-                after = self.words[index + 1] if index + 1 < end else ""
+                previous = words[index - 1] if index else ""
+                after = words[index + 1] if index + 1 < len(words) else ""
                 # A dynamic index cannot identify a scalar. Pin labels are
                 # not reads, even if they shadow another local field.
                 if after == "[" or previous == "." or (
                         previous in ("(", ",") and after in (":=", "=>")):
                     continue
-                start = self.tokens[index].start()
+                start = tokens[index].start()
                 row += self.source.count("\n", pos, start)
                 pos = start
                 for prefix in instances:
@@ -281,6 +290,8 @@ class _Model:
         else:
             scope[name] = spec if isinstance(spec, str) else "ARRAY"
             dimensions, child = kind
+            if scope is self.types:
+                self.arrays[name] = dimensions
             size = 1
             for lo, hi in dimensions:
                 size *= hi - lo + 1
@@ -296,11 +307,67 @@ class _Model:
         for name, spec in self._section().items():
             self._bind(self.types, name, spec)
 
+    @staticmethod
+    def is_dynamic(name):
+        return "[" in name and not _REFERENCE.fullmatch(name)
+
+    @staticmethod
+    def is_literal(word):
+        return _LITERAL.fullmatch(word)
+
+    def _indexed_type(self, name):
+        """Check every index without ever deriving a runtime address or value."""
+        root = _IDENT.match(name)
+        _require(self.dynamic and root and len(name) <= 512)
+        key = root[0]
+        cursor = root.end()
+        while cursor < len(name):
+            part = _COMPONENT.match(name, cursor)
+            _require(part is not None)
+            cursor = part.end()
+            if part[1]:
+                key += "." + part[1]
+                continue
+            dimensions = self.arrays.get(key)
+            _require(dimensions)
+            indices = _Model(part[2][1:-1])
+            indices.inherit_types(self)
+            shape = []
+            for number, (lo, hi) in enumerate(dimensions):
+                if number:
+                    indices.take(",")
+                indices.expression()
+                indices.verify_expression("INTEGER")
+                if indices._term.integer is not None:
+                    _require(lo <= indices._term.integer <= hi)
+                # All elements share their IEC type. Use the schema at the
+                # lower bound solely to look up the next dimension or field.
+                shape.append(str(lo))
+            _require(not indices.peek())
+            key += "[" + ",".join(shape) + "]"
+        return self.types.get(key)
+
+    def assignable_type(self, name):
+        """Return a declared scalar type, excluding FB pins and unknown paths.
+
+        Input and constant protection remains the editor's responsibility.
+        This only validates shape and index types. A computed subscript can
+        still be out of range at runtime.
+        """
+        try:
+            kind = self._indexed_type(name) if self.is_dynamic(name) else self.types.get(name)
+        except _Unsupported:
+            return None
+        return kind if kind in WATCH_TYPES else None
+
     def kind(self, name):
-        _require(len(name) <= 128 and _REFERENCE.fullmatch(name))
-        if not self.types and _IDENT.fullmatch(name):
-            return None  # Bare assignment fragment without declarations.
-        kind = self._type(name, self.types)
+        if self.is_dynamic(name):
+            kind = self._indexed_type(name)
+        else:
+            _require(len(name) <= 128 and _REFERENCE.fullmatch(name))
+            if not self.types and _IDENT.fullmatch(name):
+                return None  # Bare assignment fragment without declarations.
+            kind = self._type(name, self.types)
         _require(kind in WATCH_TYPES)
         return kind
 
@@ -309,57 +376,36 @@ class _Model:
         # key. Larger arithmetic expressions stay as source text.
         return self.words[start] if end == start + 1 else self.span(start, end).upper()
 
-    def expression(self, minimum=1, depth=0):
-        """Build Boolean algebra only. Numeric subexpressions stay as text."""
-        _require(depth <= 32)
-        start = self.at
-        word = self.take()
-        if word == "(":
-            value = self.expression(depth=depth + 1)
-            self.take(")")
-        elif word in ("NOT", "-", "+"):
-            arg = self.expression(8, depth + 1)
-            _require((word == "NOT") == (arg is not None))
-            value = Expr("not", args=(arg,)) if word == "NOT" else None
-        elif word in ("TRUE", "FALSE"):
-            value = Expr("literal", word == "TRUE")
-        elif _LITERAL.fullmatch(word):
-            value = None
-        else:
-            value = Expr("variable", word) if self.kind(word) in (None, "BOOL") else None
-        while (priority := _PRECEDENCE.get(self.peek(), 0)) >= minimum:
-            middle = self.at
-            op = self.take()
-            right = self.expression(priority + 1, depth + 1)
-            _require(self.at - start <= 256)
-            if priority <= 3:
-                _require(value is not None and right is not None)
-                value = Expr("and" if op == "&" else op.lower(), args=(value, right))
-            elif priority <= 5:
-                left_text = self._operand(start, middle)
-                right_text = self._operand(middle + 1, self.at)
-                label = f"{left_text} {op} {right_text}"
-                _require(len(label) <= 256)
-                self.comparisons[label] = {"left": left_text, "op": op, "right": right_text}
-                value = Expr("variable", label)
-            else:
-                _require(not self.types or (value is None and right is None))
-                value = None
-        return value
-
     def paths(self, predicate):
-        branches = _paths(predicate)
+        # Boolean simplification must not silently turn two unresolved
+        # reads (e.g. a[i] AND NOT a[i]) into a measured constant.
+        unresolved = {}
+
+        def separate(expr):
+            if expr.op == "variable" and self.comparisons.get(expr.value, {}).get("unobserved"):
+                tag = f"#{len(unresolved)}"
+                unresolved[tag] = expr.value
+                return Expr("variable", tag)
+            if expr.args:
+                return Expr(expr.op, args=tuple(separate(arg) for arg in expr.args))
+            return expr
+
+        branches = _paths(separate(predicate) if self.comparisons else predicate)
         self.budget -= sum(1 + len(branch) for branch in branches)
         _require(self.budget >= 0)
-        return [[{"variable": name, "negated": negated, **self.comparisons.get(name, {})}
-                 for name, negated in branch] for branch in branches]
+
+        def restore(key, negated):
+            name = unresolved.get(key, key)
+            return {"variable": name, "negated": negated, **self.comparisons.get(name, {})}
+
+        return [[restore(key, negated) for key, negated in branch] for branch in branches]
 
     def assignment(self, target, guard):
         kind = self.kind(target)
         self.take(":=")
         start = self.at
         value = self.expression()
-        _require(kind is None or (kind == "BOOL") == (value is not None))
+        self.verify_expression(kind)
         if value is None:
             return {"kind": "move", "expression": self.span(start, self.at, original=True),
                     "paths": self.paths(guard)}
@@ -377,36 +423,34 @@ class _Model:
         _require(block in self.block_pins)
         fields, results = self.block_pins[block], self.block_outputs[block]
         self.take("(")
-        pins, outputs = {}, {}
+        pins, outputs, ranges = {}, {}, {}
+        inputs = [p for p in fields if p not in results]
+        positional = self.peek() != ")" and self.words[self.at + 1:self.at + 2] not in ([":="], ["=>"])
         while self.peek() != ")":
-            pin = self.take()
-            _require(pin in fields and pin not in pins and pin not in outputs)
-            if self.peek() == "=>":
-                _require(pin in results)
-                self.take()
+            if positional:
+                _require(len(pins) < len(inputs))
+                pin = inputs[len(pins)]
+            else:
+                pin = self.take()
+                _require(pin in fields and pin not in pins and pin not in outputs)
+                self.take("=>" if pin in results else ":=")
+            start = self.at
+            if pin in results:
                 outputs[pin] = self.take()
                 _require(self.kind(outputs[pin]) == fields[pin])
             else:
-                _require(pin not in results)
-                self.take(":=")
-                start = self.at
-                value = self.expression()
-                _require((value is not None) == (fields[pin] == "BOOL"))
-                if value is None and self.at == start + 1:
-                    word = self.words[start]
-                    if _REFERENCE.fullmatch(word):
-                        _require(self.kind(word) == fields[pin])
-                    else:
-                        _require(word.startswith(("T#", "TIME#")) == (fields[pin] == "TIME"))
+                self.expression()
+                self.verify_expression(fields[pin])
                 pins[pin] = self.span(start, self.at, original=True)
+            ranges[pin] = [self.tokens[start].start(), self.tokens[self.at - 1].end()]
             if self.peek() != ")":
                 self.take(",")
                 _require(self.peek() != ")")
         self.take(")")
         self.budget -= len(fields)
         _require(self.budget >= 0)
-        return {"kind": "block", "block": block, "pins": pins,
-                "inputs": [p for p in fields if p not in results],
+        return {"kind": "block", "block": block, "pins": pins, "inputs": inputs,
+                "pin_types": fields.copy(), "pin_ranges": ranges, "positional": positional,
                 "results": [p for p in fields if p in results],
                 "outputs": outputs, "paths": self.paths(guard)}
 
@@ -424,6 +468,8 @@ class _Model:
                 pass
             target, rung = "", {"kind": "st", "paths": []}
             self.warnings.append(f"第 {line} 行保留 ST 原文，未推导通路。")
+        if self.is_dynamic(target) or any(map(self.is_dynamic, rung.get("outputs", {}).values())):
+            rung["dynamic_target"] = True
         self.networks.append(dict(rung, line=line, target=target,
                                   text=self.span(start, self.at, original=True)))
         _require(len(self.networks) <= 128)
@@ -454,6 +500,40 @@ class _Model:
             self.take("END_IF")
             self.take(";")
 
+    def write_test(self):
+        """Return a predicate over contact text and entry network index.
+
+        True means the scan-end sample cannot prove that contact's earlier
+        value. A computed target may overwrite any member of its array, but
+        it need not hide unrelated inputs. Opaque ST can affect any operand.
+        """
+        writes, arrays, opaque = {}, {}, -1
+        for index, rung in enumerate(self.networks):
+            if rung["kind"] == "st":
+                opaque = index
+            for region in rung.get("controls", []):
+                if "counter" in region:
+                    writes[region["counter"]] = index
+                if any(field.get("opaque") for field in region.get("fields", [])):
+                    opaque = index
+            for name in (rung["target"], *rung.get("outputs", {}).values()):
+                if self.is_dynamic(name):
+                    arrays[re.sub(r"\s", "", name.partition("[")[0])] = index
+                elif name:
+                    writes[name] = index
+
+        def changed(text, entry):
+            if opaque >= entry:
+                return True
+            for match in _REFERENCE.finditer(text):
+                name = _word(match)
+                if (writes.get(name, -1) >= entry or writes.get(name.rpartition(".")[0], -1) >= entry
+                        or arrays.get(name.partition("[")[0], -1) >= entry):
+                    return True
+            return False
+
+        return changed
+
     def parse(self):
         _require(len(self.tokens) <= 32768)
         programs = [i for i, word in enumerate(self.words) if word == "PROGRAM"
@@ -475,29 +555,17 @@ class _Model:
                                   "JMP", "GOTO", "CONTINUE", ":"))
         self.statements()
         _require(self.networks and self.peek() == ("END_PROGRAM" if programs else ""))
-        # Test from the outer IF entry, since even an earlier assignment
-        # in the same branch can overwrite a guard. A dynamic array write
-        # or another opaque ST statement may affect any later scan value.
-        writes, opaque = {}, -1
-        for index, rung in enumerate(self.networks):
-            if rung["kind"] == "st":
-                opaque = index
-            else:
-                writes[rung["target"]] = index
-                for output in rung.get("outputs", {}).values():
-                    writes[output] = index
+        # Even an assignment earlier in the same branch can overwrite a guard.
+        changed = self.write_test()
         for entry, rung in zip(self.entries, self.networks, strict=True):
             for path in rung["paths"] + rung.get("guard_paths", []):
                 for contact in path:
-                    names = _REFERENCE.findall(contact["variable"])
-                    if opaque >= entry or any(writes.get(name, -1) >= entry or
-                                              writes.get(name.rpartition(".")[0], -1) >= entry
-                                              for name in names):
+                    if changed(contact["variable"], entry):
                         contact["before_write"] = True
         return {"networks": self.networks, "warnings": self.warnings}
 
 
-def logic_model(source: str) -> dict:
+def logic_model(source: str, *, dynamic=False) -> dict:
     """Return JSON-ready networks and warnings for ST text, without I/O.
 
     Lines start at one. references[line - 1] lists at most 64 distinct names
@@ -509,13 +577,14 @@ def logic_model(source: str) -> dict:
     FALSE and [[]] means TRUE. Comparison operands are strings, never executable
     code. Unsupported statements keep their source. Ambiguous control flow or
     expansion limits fall back to ST for the entire program. Non-text raises
-    TypeError. Input over 128 KiB stays in the source view alone.
+    TypeError. Input over 128 KiB stays in the source view alone. Set dynamic
+    to retain computed subscripts as unobserved operands and targets.
     """
     if not isinstance(source, str):
         raise TypeError("ST source must be text")
     if len(source.encode()) > 131072:
         return {"networks": [], "references": [], "warnings": ["源码超过 128 KiB，请查看 ST 原文。"]}
-    model = _Model(source)
+    model = _Model(source, dynamic=dynamic)
     try:
         result = model.parse()
     except (_Unsupported, LadderError, RecursionError):
