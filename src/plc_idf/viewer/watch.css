@@ -1,0 +1,174 @@
+/* Compact, high-contrast instrument layout. Color is redundant with values,
+   contact symbols, and the state label in the toolbar. */
+:root {
+  --ink:#182d3e; --muted:#596e80; --border:#d9e1e7; --pale:#f4f7f9;
+  --on:#008468; --green:#006c54; --mint:#e0f6ef; --blue:#135eb7;
+  --off:#8999a7; --warn:#ac5804;
+  --mono:"SFMono-Regular",Menlo,Consolas,"Liberation Mono",monospace;
+  --dock:clamp(284px,23vw,362px);
+  font:14px/1.5 "PingFang SC","Microsoft YaHei",system-ui,sans-serif; color:var(--ink);
+}
+* {box-sizing:border-box}
+[hidden] {display:none!important}
+body {margin:0; height:100vh; height:100dvh; display:flex; flex-direction:column; background:white}
+button,select,input {font:inherit; color:inherit; border:none; background:none; min-width:0}
+button,select,input[type=range] {cursor:pointer}
+button {display:inline-flex; align-items:center; justify-content:center; gap:7px; padding:6px 10px; border-radius:5px}
+button:hover,select:hover {background:#e9f0f5}
+button:disabled {opacity:.35; cursor:default}
+:focus-visible {outline:2px solid #2a87ed; outline-offset:-2px}
+button svg,label svg {width:18px; height:18px; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; fill:none; flex-shrink:0}
+.spacer {flex:1}
+header,nav,footer,.context,.brand,.sidebar-top>div,.search,.transport,#scenario-box,.legend {display:flex; align-items:center}
+header {min-height:56px; background:#102638; color:white; padding:0 20px; gap:16px}
+.brand {font:700 19px/1.2 var(--mono); letter-spacing:-.6px; gap:10px; white-space:nowrap}
+.brand svg {color:#5edfc2}
+#project {border-left:1px solid #415667; padding-left:18px; font:600 15px var(--mono); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+#origin {font-size:12px; color:#bfccda}
+#details {color:#cfdeeb; padding:4px 7px; font-size:13px; flex-shrink:0}
+#details:hover {background:#274055}
+#details svg {width:15px}
+#status {display:flex; align-items:center; gap:8px; font-size:13px; color:#dcf0ff; white-space:nowrap}
+#status::before,.lamp {content:""; width:8px; height:8px; border-radius:50%; background:#81bafe; flex-shrink:0}
+#status.running {color:#76f4cf}
+#status.running::before {background:#50e1b1;box-shadow:0 0 0 4px #50e1b116}
+#status.warn {color:#ffcc80}
+#status.warn::before {background:#ffbd65}
+#notice {background:#fff3da; color:#854206; padding:6px 20px; font-size:13px; max-height:72px; overflow:auto}
+main {min-height:0; flex:1; display:flex}
+aside {flex:0 0 var(--dock); display:flex; flex-direction:column; min-width:0; border-right:1px solid var(--border)}
+.sidebar-top {padding:15px 16px 12px}
+h1,h2 {margin:0; font-size:16px; font-weight:650}
+#total {margin-left:9px; font:13px var(--mono); color:var(--muted)}
+.search {margin-top:12px; border:1px solid #cfd9e0; border-radius:6px; color:var(--muted); padding:0 9px; gap:6px; font-size:13px}
+.search input {width:100%; outline:none; padding:7px 2px; color:var(--ink)}
+.search:focus-within {border-color:var(--blue)}
+#signals {overflow:auto; padding-bottom:14px; scrollbar-width:thin}
+.group {display:flex; align-items:center; gap:7px; font-size:12px; font-weight:600; color:var(--muted); padding:6px 17px; background:var(--pale); border-block:1px solid #e6ebef}
+.group b {font:600 12px var(--mono); color:var(--blue); margin-right:2px}
+.group span {margin-left:auto; font:12px var(--mono)}
+.point {width:100%; gap:8px; justify-content:stretch; font:13px var(--mono); border-radius:0; padding:8px 15px; min-height:40px; border-bottom:1px solid #edf1f4}
+.point:last-child {border:0}
+.name {text-align:left; overflow-wrap:anywhere; flex:1; font-weight:600}
+.lamp {background:transparent; border:1.5px solid var(--off)}
+.lamp.on {background:var(--on); border-color:var(--on)}
+.lamp.warn {border-color:var(--warn)}
+.lamp.num {background:var(--blue); border:0; border-radius:1px}
+.type {font-size:11px; color:var(--muted)}
+.value {font:600 12px/1.6 var(--mono); color:#4b6170; border-radius:4px; background:#edf1f5; min-width:40px; padding:1px 6px; overflow-wrap:anywhere; max-width:47%; text-align:center}
+.on.value {color:var(--green); background:var(--mint)}
+.num.value {color:#1459a1; background:#eaf3ff}
+.warn.value {background:#fff1db;color:var(--warn)}
+.point.selected,.point.selected:hover {background:#e4f0ff; box-shadow:inset 3px 0 var(--blue)}
+section {flex:1; min-width:0; display:flex; flex-direction:column}
+nav {height:52px; flex:none; padding:0 20px; gap:15px; border-bottom:1px solid var(--border)}
+nav button {height:100%; border-radius:0; border-bottom:3px solid transparent; padding:3px 7px 0; color:var(--muted); font-weight:550}
+nav button[aria-pressed=true] {color:var(--blue); border-color:var(--blue)}
+#timing {color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums}
+.context {padding:5px 22px; font-size:12px; color:var(--muted); gap:10px; min-height:36px; border-bottom:1px solid var(--border); background:var(--pale)}
+#explanation {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+#clear {color:var(--blue); background:#e0edfd; padding:1px 6px; max-width:35%; overflow-wrap:anywhere; font-family:var(--mono)}
+.legend {gap:6px; flex-shrink:0}
+.legend i {width:17px; border-top:3px solid var(--on); margin-left:8px}
+.legend i:nth-child(2) {border-color:var(--off);border-width:2px}
+.legend i:last-child {border-color:var(--warn);border-style:dashed; border-width:2px}
+#viewport {flex:1; min-height:0; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain}
+#viewport.ladder {background:radial-gradient(#dfe6ed .75px,transparent .9px) 1px 1px/16px 16px}
+.network {display:flex; border-bottom:1px solid var(--border); min-height:86px}
+.idx {flex:0 0 72px; font:12px var(--mono); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; border-right:1px solid #e8edf0; background:#fbfcfd; color:var(--muted)}
+.idx b {font-size:14px; color:#466075}
+.idx button {color:var(--blue); padding:4px 6px; font-size:12px}
+.idx button:hover {text-decoration:underline}
+.drawing {overflow-x:auto; flex:1; scrollbar-width:thin}
+.drawing svg {display:block; font:600 12px var(--mono); fill:var(--ink)}
+.wire {fill:none; stroke-width:2; stroke:var(--off); stroke-linejoin:round}
+.wire.on {stroke:var(--on); stroke-width:2.7}
+.wire.warn {stroke:var(--warn); stroke-dasharray:5 4}
+.symbol {stroke-width:2.6; stroke:#415a6e; fill:none}
+.symbol.on {stroke:var(--on)}
+.symbol.warn {stroke:var(--warn)}
+.drawing text.on {fill:var(--green)}
+.drawing text.warn {fill:var(--warn)}
+.drawing text.num {fill:var(--blue)}
+.drawing text.off,.drawing text.note {fill:var(--muted)}
+.drawing text.picked {fill:var(--blue); text-decoration:underline}
+.drawing [data-key] {cursor:pointer}
+.drawing [data-key]:hover text {fill:var(--blue)}
+.drawing .label {font-size:13px}
+.drawing .block {fill:#f7fafc; stroke:#527189; stroke-width:1.5}
+.drawing .block-title {fill:#e5edf4}
+.drawing .rail {stroke:#385468; stroke-width:3}
+.hit {background-color:#e7f2ff91!important}
+.raw,.empty {padding:20px; margin:0; white-space:pre-wrap; overflow-wrap:anywhere; color:var(--muted)}
+.code {padding:10px 0}
+.line {display:grid; grid-template-columns:52px minmax(0,1fr); align-items:start; gap:14px; font:13px/1.8 var(--mono); min-height:30px; padding:3px 14px 3px 0; border-bottom:1px solid #f1f4f7}
+.line:hover {background:var(--pale)}
+.line>span {width:54px; text-align:right; border-right:1px solid var(--border); padding-right:14px; margin-right:6px; color:#647a8c}
+code {white-space:pre-wrap; font-family:var(--mono); tab-size:4; overflow-wrap:anywhere}
+.statement,.badges {display:flex; flex-wrap:wrap; align-items:center; gap:5px 10px}
+.statement code {margin-right:auto}
+.badges {min-width:0}
+.line button {max-width:100%; font-size:12px; padding:1px 6px; text-align:left}
+.line code b {color:#2157a8}
+.line.comment code {color:#657b8e}
+.trace {display:grid; grid-template-columns:minmax(160px,24%) 1fr; align-items:center; border-bottom:1px solid var(--border); padding:9px 18px; gap:10px}
+.trace button {justify-content:flex-start; text-align:left; font:600 12px var(--mono); overflow-wrap:anywhere; flex-wrap:wrap}
+.trace svg {width:100%; height:50px; background:repeating-linear-gradient(to right,#edf1f4 0 1px,transparent 1px 10%),#f8fafb; cursor:crosshair}
+footer {min-height:70px; flex-shrink:0; border-top:1px solid #c7d3dd; padding-right:22px; gap:18px; box-shadow:0 -2px 8px #183e5b07}
+#scenario-box {width:var(--dock); padding:0 15px; gap:9px; align-self:stretch; border-right:1px solid var(--border); font-size:13px}
+#scenario-state {font-weight:700; color:var(--green)}
+#scenario-state.warn {color:#ab4f00}
+#scenario {flex:1; font:12px var(--mono); padding:8px 0; text-overflow:ellipsis}
+#live-caption {color:var(--muted)}
+.transport {gap:6px}
+.transport button {height:34px;width:34px; padding:0}
+#play {background:var(--blue); color:white; border-radius:50%}
+#play:hover {background:#07478f}
+#play svg {fill:currentColor}
+#seek {flex:1; min-width:50px; accent-color:var(--blue)}
+.metric {font-size:12px; color:var(--muted); white-space:nowrap}
+.metric b {margin-left:5px; color:var(--ink); font:600 14px var(--mono)}
+dialog {width:min(530px,95vw); padding:22px; color:var(--ink); border-radius:9px; border:1px solid var(--border)}
+dialog::backdrop {background:#14263460}
+dialog button {background:var(--blue); color:white; float:right; padding:6px 18px}
+dialog button:hover {background:#084587}
+#info {margin:16px 0; font-size:13px; overflow-wrap:anywhere}
+#info dt {color:var(--muted); margin-top:8px}
+#info dd {margin:0;font:12px/1.5 var(--mono)}
+@media(max-width:980px) {
+  nav {gap:6px; padding:0 10px} #timing {max-width:140px; text-align:right}
+  .idx {flex-basis:52px} .context {padding-inline:10px}
+  footer {gap:8px; padding-right:10px}
+}
+@media(max-width:760px) {
+  header {gap:8px; padding:0 10px; min-height:48px}
+  .brand {font-size:15px; gap:6px} .brand svg {width:23px}
+  #project {padding-left:9px; font-size:13px}
+  #origin,#timing {display:none}
+  main {flex-direction:column}
+  aside {flex:0 0 26%; min-height:115px; border:0; border-bottom:1px solid var(--border)}
+  .sidebar-top {display:flex; align-items:center; justify-content:space-between; padding:6px 12px}
+  h1 {font-size:14px}
+  .search {margin:0; width:50%} .search input {padding:4px 0}
+  #signals {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); padding:0; flex:1; align-content:start}
+  .group {grid-column:1/-1; padding:3px 10px}
+  .point {padding:4px 9px; gap:4px; font-size:11px; min-height:32px}
+  .point .type {display:none}
+  section {min-height:0} nav {height:42px; gap:4px}
+  nav button {font-size:13px} .legend {display:none}
+  .context {font-size:11px; min-height:30px}
+  .idx {flex-basis:43px}
+  .idx button {font-size:10px; padding:4px 0}
+  .line {grid-template-columns:31px minmax(0,1fr); gap:8px; font-size:12px}
+  .line>span {width:31px; padding-right:6px}
+  .trace {grid-template-columns:125px 1fr; padding:6px 10px}
+  .trace button {padding:0}
+  footer {flex-wrap:wrap; padding:7px 10px; gap:5px 12px}
+  #scenario-box {flex:1; padding:0; border:0; min-width:120px}
+  .transport {order:1; gap:3px} #seek {order:2; flex-basis:45%}
+  .metric b {font-size:12px; margin-left:1px}
+}
+@media(max-height:550px) and (orientation:landscape) {
+  main {flex-direction:row} aside {flex:0 0 230px} #signals {display:block}
+  #scenario-box {width:220px} footer {min-height:45px} header {min-height:40px}
+}

@@ -83,6 +83,9 @@ def main():
                 raise AssertionError(f"resource is not identical in checkout/sdist/wheel: {relative}")
             resource_hashes[relative] = hashlib.sha256(data).hexdigest()
         assert "examples/open_linux/boolean_ladder/main.st" in resource_hashes
+        for asset in ("index.html", "watch.css", "watch.js"):
+            name = "plc_idf/viewer/" + asset
+            assert wheel_files[name] == sdist_files["src/" + name] == (ROOT / "src" / name).read_bytes()
         environment = work / "installed"
         venv.EnvBuilder(with_pip=True).create(environment)
         python = environment / "bin/python"
@@ -130,6 +133,10 @@ def main():
             verification = call("-C", project, "verify", "--toolchain-dir",
                                 args.toolchain_dir.expanduser().resolve(), "--json")
             assert verification["ok"] and verification["status"] == "verified"
+            page = work / "motor.html"
+            view = call("-C", project, "watch", "--replay", "--output", page, "--json")
+            assert view["assertions_passed"] and view["build_hash"] == verification["build_hash"]
+            assert "STARTUP_DELAY.ET" in page.read_text(encoding="utf-8")
         report = {"schema": "plcidf.public-distribution-check.v1", "result": "passed",
                   "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                   "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),

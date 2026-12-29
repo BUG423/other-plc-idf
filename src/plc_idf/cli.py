@@ -90,6 +90,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--report")
     p.add_argument("--timeout", type=float, default=5)
     p.set_defaults(handler=_cmd_verify)
+    p = commands.add_parser("watch", help="Read-only ST, ladder and signal timeline in a local browser")
+    common(p, local=True, project=True)
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--run-id", help="Observe an existing local runtime")
+    mode.add_argument("--verify", action="store_true", help="Compile and replay local scenarios for viewing")
+    mode.add_argument("--replay", action="store_true", help="Read existing verification evidence")
+    mode.add_argument("--execute", action="store_true", help="Poll a trusted project adapter's monitor only")
+    p.add_argument("--options", type=Path, help="Project adapter JSON options file")
+    p.add_argument("--report", type=Path, help="Verification report for --replay")
+    p.add_argument("--output", type=Path, help="Create a new standalone replay HTML instead of serving")
+    p.add_argument("--port", type=int, default=0, help="Loopback HTTP port, 0 selects a free port")
+    p.add_argument("--sample-ms", type=int, default=250, help="Live observation interval in ms (100..10000)")
+    p.add_argument("--timeout", type=float, default=5, help="Per adapter call or scenario deadline in seconds")
+    p.set_defaults(handler=_cmd_watch)
     p = commands.add_parser("clean", help="Preview or remove local open-linux build snapshots")
     common(p, local=True, project=True)
     p.add_argument("--build-dir", metavar="DIR")
@@ -304,6 +318,16 @@ def _cmd_clean(args, cfg=None):
 def _cmd_model(args, cfg=None):
     from .model_cli import run_args
     return run_args(args)
+
+
+def _cmd_watch(args, cfg=None):
+    from .watch import watch_project
+    root, manifest, target = _selected_project(args)
+    if manifest is None:
+        raise ValueError("watch requires a project with plcidf.json")
+    backend = _open_backend(args) if manifest["schema_version"] == 2 else None
+    result = watch_project(root, manifest, backend, args)
+    return 0 if result is None else _emit(args, result, target=target)
 
 
 def _cmd_ladder(args, cfg=None):

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>PLC-IDF · 逻辑监视</title>
+<style>/*CSS*/</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg width="29" height="29" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+      <path d="M3 2v28M29 2v28M3 10h10m6 0h10M13 5v10m6-10v10M3 23h9m8 0h9"/>
+      <circle cx="16" cy="23" r="4.5"/>
+    </svg>PLC-IDF
+  </div>
+  <span id="project"></span>
+  <span id="origin"></span>
+  <div class="spacer"></div>
+  <span id="status" role="status"></span>
+  <button id="details" aria-label="查看采样来源与身份" title="查看采样来源与身份">
+    <svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></svg>只读
+  </button>
+</header>
+<div id="notice" role="alert" hidden></div>
+<main>
+  <aside>
+    <div class="sidebar-top">
+      <div><h1>变量监视</h1><span id="total"></span></div>
+      <label class="search">
+        <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.8"/><path d="m15 15 6 6"/></svg>
+        <input type="search" placeholder="搜索变量或类型" id="filter" aria-label="搜索变量或类型" autocomplete="off">
+      </label>
+    </div>
+    <div id="signals"></div>
+  </aside>
+  <section>
+    <nav aria-label="查看方式">
+      <button data-tab="ladder"><svg viewBox="0 0 24 24"><path d="M3 3v18M21 3v18M3 7h6m6 0h6M9 4v6m6-6v6M3 17h6m6 0h6"/><circle cx="12" cy="17" r="3"/></svg>梯形图</button>
+      <button data-tab="source"><svg viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 3l-4 18"/></svg>ST 源码</button>
+      <button data-tab="timeline"><svg viewBox="0 0 24 24"><path d="M2 17h5V6h9v11h6"/></svg>时序图</button>
+      <div class="spacer"></div>
+      <span id="timing"></span>
+    </nav>
+    <div class="context">
+      <span id="explanation"></span>
+      <button id="clear" hidden></button>
+      <div class="spacer"></div>
+      <div class="legend"><i></i>通<i></i>断<i></i>未知</div>
+    </div>
+    <div id="viewport" tabindex="0" aria-label="逻辑工作区"></div>
+  </section>
+</main>
+<footer>
+  <div id="scenario-box">
+    <span id="scenario-state"></span>
+    <select id="scenario" aria-label="选择回放场景"></select>
+    <span id="live-caption"></span>
+  </div>
+  <div class="transport">
+    <button id="prev" title="上一帧" aria-label="上一帧"><svg viewBox="0 0 24 24"><path d="M5 5v14M19 5 8 12l11 7z"/></svg></button>
+    <button id="play"></button>
+    <button id="next" title="下一帧" aria-label="下一帧"><svg viewBox="0 0 24 24"><path d="M19 5v14M5 5l11 7-11 7z"/></svg></button>
+  </div>
+  <input type="range" min="0" max="0" value="0" id="seek" aria-label="定位采样帧">
+  <div class="metric">扫描 <b id="scan">—</b></div>
+  <div class="metric">时间 <b id="elapsed">—</b></div>
+</footer>
+<dialog id="identity">
+  <h2>采样信息</h2>
+  <div id="info"></div>
+  <form method="dialog"><button>关闭</button></form>
+</dialog>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>/*JS*/</script>
+</body>
+</html>

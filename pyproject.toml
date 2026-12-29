@@ -27,3 +27,6 @@ cache_dir = ".plcidf/cache/pytest"
 # Public SDK tests; field application tests live with their external project.
 testpaths = ["src/plc_idf/tests"]
 addopts = "-q"
+
+[tool.setuptools.package-data]
+plc_idf = ["viewer/*.html", "viewer/*.css", "viewer/*.js"]

@@ -1,0 +1,147 @@
+"""Loopback-only watch transport and standalone replay packaging.
+
+Only a random session path and its latest snapshot are served. There is no
+filesystem router, browser-controlled project selection or command endpoint.
+One producer owns the read schedule regardless of how many tabs are open.
+"""
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import secrets
+import sys
+import threading
+import time
+
+
+def _encode(value):
+    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+
+
+def _page(data):
+    assets = Path(__file__).with_name("viewer")
+    template = (assets / "index.html").read_text(encoding="utf-8")
+    # Substitute data last. Even a comment containing </script> must remain
+    # inert ST text in both HTTP and standalone file views.
+    return (template.replace("/*CSS*/", (assets / "watch.css").read_text(encoding="utf-8"))
+            .replace("/*JS*/", (assets / "watch.js").read_text(encoding="utf-8"))
+            .replace("/*DATA*/", _encode(data).replace("<", r"\u003c"))).encode()
+
+
+class _Feed:
+    def __init__(self, data, reader):
+        self.read = reader
+        self.period = data["interval_ms"] / 1000
+        self.external = data["mode"] == "adapter"
+        self.stop = threading.Event()
+        self.latest = None
+        self.last_scan = None
+        self.changed_at = time.monotonic()
+        if reader:
+            self.poll()
+
+    def poll(self):
+        item = self.read()
+        now = time.monotonic()
+        if item["frame"] is not None:
+            scan = item["frame"]["scan"]
+            if self.last_scan is not None and scan < self.last_scan:
+                raise ValueError("monitor scan count went backwards")
+            if scan != self.last_scan:
+                self.changed_at, self.last_scan = now, scan
+            elif (self.external and item["status"] == "running"
+                  and now - self.changed_at > max(.5, 3 * self.period)):
+                item = {"frame": None, "status": "stale-unverified"}
+        self.latest = now, item
+
+    def snapshot(self):
+        received, item = self.latest
+        lag = time.monotonic() - received
+        if item["status"] == "running" and lag > max(.75, 3 * self.period):
+            return {"status": "stale-unverified", "frame": None}
+        return {**item, "age_ms": item.get("age_ms", 0) + round(lag * 1000)}
+
+    def run(self):
+        while self.latest[1]["status"] in ("running", "starting", "stale-unverified"):
+            if self.stop.wait(self.period):
+                return
+            try:
+                self.poll()
+            except Exception as exc:
+                # No automatic retries after adapter failure. Keep paths and
+                # diagnostics in the operator terminal, never in HTTP replies.
+                self.latest = time.monotonic(), {"status": "unknown", "frame": None}
+                print(f"watch stopped sampling: {exc}", file=sys.stderr)
+                return
+
+
+def _server(port, page, feed):
+    route = "/" + secrets.token_urlsafe(24) + "/"
+
+    class View(BaseHTTPRequestHandler):
+        timeout = 4
+
+        def log_message(self, *args):
+            pass  # Do not write session URLs to the HTTP log.
+
+        def do_GET(self):
+            if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+                self.send_error(403)
+                return
+            if self.path == route:
+                body, mime = page, "text/html"
+            elif self.path == route + "sample" and feed.read:
+                body, mime = _encode(feed.snapshot()).encode(), "application/json"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", mime + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), View)
+    return server, f"http://127.0.0.1:{server.server_port}{route}"
+
+
+def present(data, reader, *, port, output, as_json):
+    """Serve a read-only view until Ctrl-C, or create one new replay HTML.
+
+    data contains source, network structure and project signal types. reader
+    reads a live sample or is None for a replay. port=0 uses an ephemeral TCP
+    port. A file export returns a receipt, serving prints one startup notice.
+    """
+    feed = _Feed(data, reader)
+    page = _page(data)
+    receipt = {"ok": True, "command": "watch", "mode": data["mode"], "read_only": True,
+               "target": data["target"], "source_sha256": data["source_sha256"],
+               "device_access": "adapter-reported" if feed.external else False}
+    if not reader:
+        receipt.update(scenarios=len(data["traces"]), build_hash=data["build_hash"],
+                       assertions_passed=all(case["passed"] for case in data["traces"]))
+    if output is not None:
+        with output.open("xb") as stream:
+            stream.write(page)
+        return {**receipt, "status": "exported", "output": str(output.resolve())}
+
+    server, url = _server(port, page, feed)
+    with server:
+        worker = threading.Thread(target=feed.run, daemon=True) if reader else None
+        if worker:
+            worker.start()
+        print(_encode({**receipt, "status": "serving", "url": url}) if as_json else
+              f"PLC-IDF · 只读监视   {url}   (Ctrl+C 关闭页面服务)", flush=True)
+        try:
+            server.serve_forever(poll_interval=.2)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            feed.stop.set()
+            if worker:
+                worker.join()

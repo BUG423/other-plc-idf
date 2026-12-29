@@ -1,0 +1,409 @@
+// Rendering only. The recorded values remain authoritative. Energized paths
+// are three-valued deductions from scan-end samples, never execution evidence.
+"use strict";
+const $ = id => document.getElementById(id);
+const data = JSON.parse($("data").textContent);
+const replay = data.mode === "replay";
+const groups = [
+  ["I", "输入", data.signals.inputs], ["Q", "输出", data.signals.outputs],
+  ["M", "内部变量与引脚", data.watch_types || {}]
+];
+const types = new Map(groups.flatMap(([, , map]) =>
+  Object.entries(map).map(([name, type]) => [name.toUpperCase(), type])));
+const keys = [...types.keys()];
+const esc = value => String(value).replaceAll("&","&amp;").replaceAll("<","&lt;")
+  .replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;");
+const plot = $("viewport");
+let tab = data.networks.some(n => n.kind !== "st") ? "ladder" : "source";
+let selected = "", line = 0, timer, following = !replay, index = 0;
+let frames = replay ? data.traces[0].frames : [];
+const historyFrames = [];
+let gap = false, hasSample = false;
+let quality = replay ? "replay" : "starting", age = 0, values = {};
+const known = v => v !== null && v !== undefined;
+const tone = v => !known(v) ? "warn" : typeof v === "number" ? "num" : v ? "on" : "off";
+const text = (v, key) => !known(v) ? "未知" : typeof v === "boolean" ? (v ? "1" : "0") :
+  String(v) + (types.get(key) === "TIME" ? " ms" : "");
+const value = key => values[key] ?? null;
+const tag = key => `<span class="value ${tone(value(key))}">${esc(text(value(key),key))}</span>`;
+const pad = n => String(n).padStart(2,"0");
+const healthy = () => ["running","completed","stopped","replay"].includes(quality);
+const related = (key, ref) => key === ref || key.startsWith(ref + ".");
+const keysFor = name => types.has(name) ? [name] : keys.filter(key => key.startsWith(name + "."));
+const lineKeys = n => [...new Set((data.references[n-1] || []).flatMap(keysFor))];
+const captions = {running:"实时监视", replay:"场景回放", starting:"等待采样", completed:"已结束 · 历史值",
+  stopped:"已停止 · 历史值", "stale-unverified":"数据过期", "sample-unverified":"采样校验失败",
+  "bundle-changed-unverified":"构建已改变", offline:"连接中断", unknown:"采样停止 · 未知",
+  "exited-unverified":"运行状态未确认", faulted:"运行异常"};
+const descriptions = {ladder:"通路按扫描末值推导 · 线圈显示采样值", source:"行内标注为扫描末值 · 点击变量联动定位",
+  timeline:"横轴为采样帧 · 各行独立缩放 · 点击曲线定位"};
+
+function signals() {
+  const query = $("filter").value.trim().toUpperCase();
+  let html = "", count = 0;
+  for (const [symbol,title,map] of groups) {
+    const rows = Object.keys(map).filter(k => (k.toUpperCase()+" "+map[k]).includes(query));
+    if (!rows.length) continue;
+    count += rows.length;
+    html += `<div class="group"><b>${symbol}</b>${title}<span>${rows.length}</span></div>`;
+    for (const name of rows) {
+      const key = name.toUpperCase(), v = value(key);
+      html += `<button class="point ${selected===key?"selected":""}" data-key="${esc(key)}"
+        aria-pressed="${selected===key}" title="${esc(name)} · ${esc(map[name])} · ${esc(text(v,key))}">
+        <i class="lamp ${tone(v)}"></i><span class="name">${esc(name)}</span>
+        <span class="type">${esc(map[name])}</span>${tag(key)}</button>`;
+    }
+  }
+  $("total").textContent = query ? count+" / "+keys.length : keys.length;
+  $("signals").innerHTML = html || '<p class="empty">没有匹配的变量</p>';
+}
+
+// Resolve scalar comparisons only. Unknown inputs, unsupported expressions
+// and ambiguous numeric operations cannot assert a path. No eval or ST VM.
+function operand(raw) {
+  const s = raw.trim();
+  if (types.has(s)) return types.get(s) === "TIME" ? null : value(s);
+  if (/^(TRUE|FALSE)$/.test(s)) return s==="TRUE";
+  if (/^[+-]?\d+(?:\.\d+)?(?:E[+-]?\d+)?$/.test(s) && Number.isFinite(+s)) return +s;
+  const mod = /^\(\s*([A-Z_]\w*)\s+MOD\s+(\d+)\s*\)$/.exec(s);
+  if (mod && Number.isInteger(value(mod[1])) && +mod[2]>0) return value(mod[1]) % +mod[2];
+  return null;
+}
+function contact(c) {
+  if (c.before_write || !hasSample) return null;
+  if (!c.op) return typeof value(c.variable) === "boolean" ? value(c.variable) : null;
+  let a = operand(c.left), b = operand(c.right);
+  if (!known(a) || !known(b) || typeof a !== typeof b) return null;
+  if ([types.get(c.left),types.get(c.right)].includes("REAL")) {
+    a = Math.fround(a); b = Math.fround(b);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  }
+  return ({"=":a===b,"<>":a!==b,"<":a<b,"<=":a<=b,">":a>b,">=":a>=b})[c.op] ?? null;
+}
+const and = (a,b) => a===false || b===false ? false : a===true && b===true ? true : null;
+const or = (a,b) => a===true || b===true ? true : a===false && b===false ? false : null;
+const closed = c => known(contact(c)) ? contact(c) !== c.negated : null;
+const power = paths => hasSample ? paths.reduce((acc,path) =>
+  or(acc, path.reduce((v,c) => and(v,closed(c)), true)), false) : null;
+const label = (x,y,s,cls="",anchor="middle") =>
+  `<text x="${x}" y="${y}" class="${cls}" text-anchor="${anchor}">${esc(s)}</text>`;
+const wire = (x,y,x2,y2,v) => `<path d="M${x} ${y} L${x2} ${y2}" class="wire ${tone(v)}"/>`;
+const picked = key => selected && selected===key ? "picked" : "";
+function element(key, content, hint) {
+  const interactive = types.has(key) ? `data-key="${esc(key)}"` : "";
+  return `<g ${interactive}><title>${esc(hint)}</title>${content}</g>`;
+}
+function drawContact(c,x,y) {
+  const key = c.op ? c.left : c.variable, v = contact(c);
+  const cls = tone(closed(c));
+  const status = c.before_write ? "写入前未知" : c.op && known(v) ?
+    text(operand(c.left))+" "+c.op+" "+text(operand(c.right)) : text(v,key);
+  const symbol = c.op ?
+    `<rect x="-21" y="-11" width="42" height="22" rx="2" class="symbol ${cls}"/>` +
+      label(0,4,c.negated ? ({"=":"<>","<>":"=",">=":"<","<=":">",">":"<=","<":">="})[c.op] : c.op,cls) :
+    `<path class="symbol ${cls}" d="M-10 -11v22 M10 -11v22 ${c.negated?"M-14 14L14 -14":""}"/>`;
+  return element(key, `<g transform="translate(${x} ${y})">` +
+    label(0,-19,c.op && c.negated ? "NOT ("+c.variable+")" : c.variable,"label "+picked(key))+symbol+
+    label(0,28,status,c.op?cls:tone(v))+"</g>", c.variable+" · "+(c.negated?"取反 · ":"")+status);
+}
+function drawCoil(r,x,y,total) {
+  const v = value(r.target), letter = ({set:"S",reset:"R"})[r.kind] || "";
+  const state = tone(letter ? total : v);
+  return element(r.target, `<g transform="translate(${x} ${y})">` +
+    label(0,-19,r.target,"label "+picked(r.target)) +
+    `<path class="symbol ${state}" d="M-8 -12Q-23 0 -8 12 M8 -12Q23 0 8 12"/>` +
+    label(0,4,letter,state)+label(0,28,(letter?"末值 ":"")+text(v,r.target),tone(v))+"</g>",r.text);
+}
+
+// Show actual block pins, including the elapsed time and state accumulated by
+// MatIEC. An unconditional FB call is not a TRUE output or proof of activity.
+function drawBlock(r,x,y,w,inputs,outputs) {
+  const rows = Math.max(1,inputs.length,outputs.length), h = 32 + 23*rows;
+  const left = x-w/2, top = y-h/2;
+  let html = `<rect class="block" x="${left}" y="${top}" width="${w}" height="${h}" rx="4"/>
+    <rect class="block-title" x="${left+1}" y="${top+1}" width="${w-2}" height="24" rx="3"/>`;
+  html += label(left+12,top+17,r.block,"label","start")+label(left+w-12,top+17,r.target,"note","end");
+  function pin(k,i,out) {
+    const key = r.target+"."+k, v = value(key), desc = k+"  "+text(v,key);
+    const yy = top+42+i*23;
+    const link = out ? r.outputs[k] : r.pins[k];
+    let row = label(left+(out?w-12:12),yy,desc,tone(v)+" "+picked(key),out?"end":"start");
+    if (link) {
+      const a = left+(out?w:0), b = a+(out?17:-17);
+      row += wire(a,yy-4,b,yy-4,v);
+      row += label(b+(out?6:-6),yy,link,"note",out?"start":"end");
+    }
+    return element(key,row,key+" · "+text(v,key));
+  }
+  inputs.forEach((k,i)=>html+=pin(k,i,false));
+  outputs.forEach((k,i)=>html+=pin(k,i,true));
+  return html;
+}
+
+function drawing(r, available) {
+  if (r.kind==="st") return `<pre class="raw">${esc(r.text)}</pre>`;
+  const block = r.kind==="block", move = r.kind==="move";
+  const paths = r.paths.length ? r.paths : [[]];
+  const cols = Math.max(0,...paths.map(p=>p.length));
+  const inputs = r.inputs || [], outputs = r.results || [];
+  const guarded = !r.paths.length || cols>0;
+  const longest = arr => Math.max(0,...arr.map(s=>s.length));
+  const fieldWidth = Math.max(134, 8*longest(paths.flat().map(c=>c.variable+(c.op?"      ":"")))+34);
+  const pinWidth = names => 8*longest(names.map(k=>k+"  "+text(value(r.target+"."+k),r.target+"."+k)));
+  const boxWidth = block ? Math.max(272, 8*(r.target.length+r.block.length)+60,
+    60+pinWidth(inputs)+pinWidth(outputs)) : 0;
+  const margin = block ? Math.max(135, 8*longest([...Object.values(r.pins),...Object.values(r.outputs)])+55) : 0;
+  const actionWidth = block ? boxWidth+margin*2 : move ? Math.max(250,8*(r.expression.length+r.target.length)+92)
+    : Math.max(154,8*r.target.length+42);
+  const w = Math.max(available, cols*fieldWidth+actionWidth+85);
+  const h = Math.max(90,paths.length*70+14, block? 58+23*Math.max(inputs.length,outputs.length,1):0);
+  const cy = h/2, left = 26, right = w-26;
+  const start = left+20, end = right-actionWidth, target = end+actionWidth/2;
+  const first = cy-(paths.length-1)*35, last = cy+(paths.length-1)*35;
+  let html = `<svg role="img" aria-label="${esc(r.text)}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+    <path class="rail" d="M${left} 0V${h} M${right} 0V${h}"/>`;
+  const total = power(r.paths);
+  if (!block || guarded) {
+    html += wire(left,cy,start,cy,hasSample?true:null)+wire(start,first,start,last,hasSample?true:null);
+    html += wire(end,first,end,last,total);
+    paths.forEach((path,i)=>{
+      const y = first + i*70;
+      let from = start, v = hasSample ? r.paths.length>0 : null;
+      path.forEach((c,j)=>{
+        const x = start+Math.round((end-start)*(j+.5)/path.length);
+        const dx = c.op ? 21 : 10;
+        html += wire(from,y,x-dx,y,v) + drawContact(c,x,y);
+        from=x+dx; v=and(v,closed(c));
+      });
+      html+=wire(from,y,end,y,v);
+      if (!path.length) html+=label((start+end)/2,y-9,r.paths.length?"TRUE":"FALSE",tone(v));
+    });
+  }
+  if (block) {
+    const x = guarded ? target : w/2;
+    if (guarded) html+=wire(end,cy,x-boxWidth/2,cy,total);
+    html+=drawBlock(r,x,cy,boxWidth,inputs,outputs);
+  } else if (move) {
+    const dx = actionWidth/2-18;
+    html+=wire(end,cy,target-dx,cy,total)+wire(target+dx,cy,right,cy,total);
+    html+=`<rect class="block" x="${target-dx}" y="${cy-29}" width="${dx*2}" height="58" rx="4"/>`;
+    html+=label(target,cy-7,r.expression+" → "+r.target,"label "+picked(r.target));
+    html+=label(target,cy+16,text(value(r.target),r.target),tone(value(r.target)));
+  } else {
+    html+=wire(end,cy,target-15,cy,total)+drawCoil(r,target,cy,total);
+    html+=wire(target+15,cy,right,cy,r.kind==="coil"?value(r.target):total);
+    if (r.guard_paths) {
+      const enable = power(r.guard_paths);
+      html+=label(left+9,14,"EN "+text(enable),tone(enable),"start");
+    }
+  }
+  return html+"</svg>";
+}
+function ladder() {
+  const gutter = window.innerWidth<=760?43:window.innerWidth<=980?52:72;
+  const available = plot.clientWidth-gutter;
+  return data.networks.map((r,i)=>{
+    const refs = new Set(lineKeys(r.line));
+    for (const c of r.paths.flat()) {
+      refs.add(c.variable);
+      if (c.op) for (const k of [c.left,c.right]) refs.add(k);
+    }
+    const hit = selected ? refs.has(selected) : r.line===line;
+    return `<div class="network ${hit?"hit":""}" data-line="${r.line}">
+      <div class="idx"><b>${pad(i+1)}</b><button data-source="${r.line}" title="定位 ST 第 ${r.line} 行">L${r.line} ↗</button></div>
+      <div class="drawing">${drawing(r,available)}</div></div>`;
+  }).join("");
+}
+
+function source() {
+  const keyword = /\b(PROGRAM|END_PROGRAM|VAR|VAR_INPUT|VAR_OUTPUT|END_VAR|IF|THEN|ELSIF|ELSE|END_IF|NOT|AND|OR|XOR|MOD|TRUE|FALSE|CONFIGURATION|END_CONFIGURATION|RESOURCE|END_RESOURCE|TASK)\b/gi;
+  return '<div class="code">'+data.source.split("\n").map((s,i)=>{
+    const refs = lineKeys(i+1);
+    const hit = line===i+1 || refs.includes(selected);
+    const comment = /^\s*(\(\*|\/\/|\*)/.test(s);
+    const html = comment ? esc(s) : esc(s).replace(keyword,"<b>$1</b>");
+    return `<div class="line ${hit?"hit":""} ${comment?"comment":""}" data-line="${i+1}">
+      <span>${i+1}</span><div class="statement"><code>${html}</code><div class="badges">`+
+      refs.map(k=>`<button class="value ${tone(value(k))}" data-key="${esc(k)}">${esc(k)} = ${esc(text(value(k),k))}</button>`).join("")+
+      "</div></div></div>";
+  }).join("")+"</div>";
+}
+
+function timeline() {
+  if (!frames.length) return '<p class="empty">等待第一帧数据</p>';
+  const n = frames.length, x = i => n===1 ? 500 : i*1000/(n-1);
+  return keys.map(k=>{
+    const samples = frames.map(f=>f.values[k]);
+    const numbers = samples.filter(known).map(Number);
+    const bit = types.get(k)==="BOOL";
+    const lo = bit ? 0 : Math.min(...numbers), hi = bit ? 1 : Math.max(...numbers);
+    const y = v => lo===hi ? 25 : 43-36*(Number(v)-lo)/(hi-lo);
+    let path = "";
+    samples.forEach((v,i)=>{
+      if (!known(v)) return;
+      const step = known(samples[i-1]) && !frames[i].gapBefore ?
+        `H${x(i)} V${y(v)}` : `M${x(i)} ${y(v)}h0.1`;
+      path += step;
+    });
+    const cursor = healthy() || !following;
+    const range = numbers.length ? text(lo,k)+" – "+text(hi,k) : "未知";
+    return `<div class="trace ${selected===k?"hit":""}">
+      <button data-key="${esc(k)}">${esc(k)} ${tag(k)}</button>
+      <svg role="img" aria-label="${esc(k+" "+range)}" viewBox="0 0 1000 50" preserveAspectRatio="none">
+      <title>${esc(k+" · "+range)}</title>
+      <path d="${path}" stroke="${bit?"#008468":"#135eb7"}" fill="none" stroke-linecap="round"
+       stroke-width="2" vector-effect="non-scaling-stroke"/>
+      ${cursor?`<path d="M${x(index)} 0v50" stroke="#c46410" stroke-width="2" vector-effect="non-scaling-stroke"/>`:""}
+      </svg></div>`;
+  }).join("");
+}
+
+function render(locate=false) {
+  const frame = healthy() || !following ? frames[index] : null;
+  hasSample = !!frame;
+  values = frame?.values || {};
+  const historical = !following && !replay;
+  $("status").textContent = (historical?"已冻结 · ":"") + (historical&&quality==="running" ? "历史值" : captions[quality] || "未确认");
+  $("status").className = !healthy()?"warn":quality==="running" && following?"running":"";
+  $("scan").textContent = frame?"#"+frame.scan+(replay?" / "+frames.length:""):"—";
+  $("elapsed").textContent = frame?Number(frame.elapsed_ms.toFixed(2))+" ms":"—";
+  $("timing").textContent = [data.cycle_ms?"周期 "+data.cycle_ms+" ms":"",
+    following && quality==="running" ? "样本 "+age+" ms 前":""].filter(Boolean).join(" · ");
+  $("explanation").textContent = descriptions[tab];
+  $("clear").hidden = !selected && !line;
+  $("clear").textContent = (selected || "L"+line)+" ×";
+  $("clear").title = "清除定位";
+  document.querySelectorAll("[data-tab]").forEach(btn=>btn.setAttribute("aria-pressed",String(btn.dataset.tab===tab)));
+  const warnings = [...data.warnings];
+  if (data.omitted) warnings.push("采样容量限制，已省略 "+data.omitted+" 个内部观测点。");
+  if (!healthy() && quality!=="starting") warnings.unshift("当前值不可用。历史采样仅供回看。");
+  $("notice").hidden = !warnings.length;
+  $("notice").textContent = warnings.join(" ");
+  if (replay) {
+    const passed = data.traces[$("scenario").selectedIndex].passed;
+    $("scenario-state").textContent = passed?"通过":"失败";
+    $("scenario-state").className = passed?"":"warn";
+  } else {
+    $("live-caption").textContent = "最近 "+frames.length+" 帧 · "+(following?"跟随采样":"冻结查看");
+  }
+  $("seek").max = Math.max(0,frames.length-1);
+  $("seek").value = index;
+  $("seek").disabled = frames.length<2;
+  $("prev").disabled = !index;
+  $("next").disabled = index>=frames.length-1;
+  const active = replay ? !!timer : following;
+  const caption = replay ? (active?"暂停":"播放") : (active?"冻结画面":"返回最新帧");
+  $("play").disabled = frames.length===0;
+  $("play").title = caption;
+  $("play").setAttribute("aria-label",caption);
+  $("play").innerHTML = `<svg viewBox="0 0 24 24"><path d="${active?"M6 5h4v14H6zm8 0h4v14h-4z":"M7 4v16l13-8z"}"/></svg>`;
+  const focused = document.activeElement;
+  const scroll = [...plot.querySelectorAll(".drawing")].map(d=>d.scrollLeft);
+  signals();
+  plot.className = tab;
+  plot.innerHTML = tab==="ladder" ? ladder() : tab==="source" ? source() : timeline();
+  plot.querySelectorAll(".drawing").forEach((d,i)=>{ if (scroll[i]) d.scrollLeft=scroll[i]; });
+  if (focused.dataset.key || focused.dataset.source) {
+    const attr = focused.dataset.key ? "key" : "source";
+    const area = focused.classList.contains("point") ? $("signals") : plot;
+    const btn = [...area.querySelectorAll("button[data-"+attr+"]")].find(el=>el.dataset[attr]===focused.dataset[attr]);
+    btn?.focus({preventScroll:true});
+  }
+  if (locate) {
+    const hit = plot.querySelector(".hit");
+    if (hit) hit.scrollIntoView({block:"center",inline:"nearest"});
+    else plot.scrollTop = 0;
+  }
+}
+
+function pause() { clearInterval(timer); timer = null; following = false; }
+function seek(i) {
+  if (!frames.length) return;
+  pause(); index = Math.max(0,Math.min(i,frames.length-1)); render();
+}
+$("play").onclick = ()=>{
+  if (!replay) {
+    following = !following;
+    if (following) frames = historyFrames.slice();
+    if (following) index = Math.max(0,frames.length-1);
+  } else if (timer) pause();
+  else {
+    if (index===frames.length-1) index=0;
+    timer = setInterval(()=>{
+      if (index < frames.length-1) index++;
+      if (index === frames.length-1) pause();
+      render();
+    },500);
+  }
+  render();
+};
+$("seek").oninput = e=>seek(Number(e.target.value));
+$("prev").onclick = ()=>seek(index-1);
+$("next").onclick = ()=>seek(index+1);
+$("scenario").onchange = e=>{
+  pause(); frames = data.traces[e.target.selectedIndex].frames; index=0; render();
+};
+$("filter").oninput = signals;
+$("clear").onclick = ()=>{selected=""; line=0; render();};
+document.addEventListener("click", e=>{
+  const el = e.target.closest("[data-tab],[data-key],[data-source],.trace svg");
+  if (!el) return;
+  if (el.matches(".trace svg")) {
+    const rect=el.getBoundingClientRect();
+    seek(Math.round((e.clientX-rect.left)*(frames.length-1)/rect.width)); return;
+  }
+  if (el.dataset.tab) tab=el.dataset.tab;
+  else if (el.dataset.source) {tab="source"; line=Number(el.dataset.source); selected="";}
+  else {selected = selected===el.dataset.key?"":el.dataset.key; line=0;}
+  render(true);
+});
+$("details").onclick = ()=>{
+  const run = replay ? data.traces[$("scenario").selectedIndex].run_id : data.run_id;
+  const rows = {"来源":$("origin").textContent,"目标":data.target,"会话":run,
+    "源码 SHA-256":data.source_sha256,"构建":data.build_hash,"程序":data.program_hash,"可执行文件":data.binary_sha256};
+  if (replay) Object.assign(rows,{"报告创建时间":data.created_at,"场景 SHA-256":data.scenarios_sha256});
+  $("info").innerHTML = "<dl>"+Object.entries(rows).map(([k,v])=>`<dt>${k}</dt><dd>${esc(v||"未知")}</dd>`).join("")+
+    "</dl>线圈和引脚显示采样值。通路由扫描末值推导，不能证明某条语句实际执行。"+
+    (data.mode==="adapter"?"接口值与来源由项目适配器报告，未独立核实设备写入。":"本机 MatIEC 运行结果，未连接物理 I/O。")+
+    (replay?"回放每 500 ms 前进一扫描，底栏时间为 IEC 虚拟时间。":"仅保留浏览器最近 300 帧，采样间可能漏掉短脉冲。");
+  $("identity").showModal();
+};
+function ingest(item) {
+  quality = item.status;
+  age = item.age_ms || 0;
+  if (item.frame && healthy()) {
+    const prev = historyFrames.at(-1);
+    if (!prev || prev.scan!==item.frame.scan) {
+      historyFrames.push({...item.frame,gapBefore:gap});
+      if (historyFrames.length>300) historyFrames.shift();
+      gap=false;
+    } else if (item.status!=="running") historyFrames[historyFrames.length-1]=item.frame;
+    if (following) { frames=historyFrames.slice(); index=frames.length-1; }
+  } else gap=true;
+  render();
+}
+async function poll() {
+  const abort = new AbortController();
+  const timeout = setTimeout(()=>abort.abort(),Math.max(1000,data.interval_ms*2));
+  try {
+    const res = await fetch("sample",{cache:"no-store",signal:abort.signal});
+    if (!res.ok) throw new Error("sample unavailable");
+    ingest(await res.json());
+  } catch {
+    ingest({status:"offline"});
+  } finally { clearTimeout(timeout); }
+  if (["running","starting","stale-unverified","offline"].includes(quality)) setTimeout(poll,data.interval_ms);
+}
+
+$("project").textContent = data.project;
+$("origin").textContent = data.mode==="adapter" ? data.target+" · 适配器报告" : "MatIEC · 本地运行";
+document.title = data.project+" · PLC-IDF 逻辑监视";
+$("scenario").hidden = !replay;
+$("live-caption").hidden = replay;
+$("scenario-state").hidden = !replay;
+if (replay) {
+  for (const trace of data.traces) $("scenario").add(new Option(trace.name));
+}
+window.addEventListener("resize",()=>render());
+render();
+if (!replay) poll();
