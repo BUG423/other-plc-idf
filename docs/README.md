@@ -14,8 +14,11 @@ PLC-IDF 是可供独立应用引用的公共开发框架。设备协议、业务
 | 8 | [编辑模型](usage/EDIT_MODEL.md) | 编辑范围和 Python API |
 | 9 | [结构化梯形图](usage/STRUCTURED_LD.md) | 网络、分支、循环、跳转与 ST 重建 |
 | 10 | [实例选择](usage/EDIT_UNITS.md) | 共享定义编辑和各实例独立状态 |
-| 11 | [图形表达式](usage/WATCH_EXPRESSIONS.md) | 动态下标、类型和读值范围 |
-| 12 | [协作规范](../AGENTS.md) | 业务边界、交付、设备状态与单文件记录规则 |
+| 11 | [PLCopen 双向编辑](usage/PLCOPEN_FLOW.md) | 控制转移、XML 编辑、执行顺序与往返检查 |
+| 12 | [指令和函数](usage/INSTRUCTIONS.md) | 图形引脚、嵌套调用与函数体 |
+| 13 | [PLCopen XSD](usage/PLCOPEN_XSD.md) | 官方模式验证、变量声明与多程序单元 |
+| 14 | [图形表达式](usage/WATCH_EXPRESSIONS.md) | 动态下标、类型和读值范围 |
+| 15 | [协作规范](../AGENTS.md) | 业务边界、交付、设备状态与单文件记录规则 |
 
 命令自带帮助，可从 `plcidf --help`、`plcidf build --help`、`plcidf model inspect --help` 进入。公开示例位于 [examples/open_linux](../examples/open_linux)。
 

@@ -167,3 +167,54 @@ END_CONFIGURATION
     outputs = _replay(backend,tmp_path,source,signals,frames,"original")
     assert _replay(backend,tmp_path,after,signals,frames,"imported") == outputs
     assert [(v["Y"],v["F"]) for v in outputs] == [(True,-1.25),(False,2.5)]
+
+
+def test_controlled_edge_instances_execute_inside_branch(real_toolchain,tmp_path):
+    # Skipping the IF must not clock the edge detector. A first high value
+    # after a skipped region is still a rising edge for this LD contact.
+    source = """PROGRAM MAIN
+VAR_INPUT Enabled, Button : BOOL; END_VAR
+VAR_OUTPUT Pulse : BOOL; END_VAR
+Pulse := FALSE;
+IF Enabled THEN Pulse := Button; END_IF;
+END_PROGRAM
+"""
+    xml = export_flow(source)["xml"]
+    root = ET.fromstring(xml)
+    contact = next(n for n in root.iter(Q+"contact") if n.findtext(Q+"variable")=="BUTTON")
+    contact.set("edge","rising")
+    text = import_ld(ET.tostring(root,encoding="unicode"))
+    assert text.index("IF ENABLED") < text.index("(CLK := BUTTON);") < text.index("END_IF;")
+    assert "R_TRIG" in text and "R_TRIG" in export_flow(text)["xml"]
+    signals = {"inputs":{"ENABLED":"BOOL","BUTTON":"BOOL"},"outputs":{"PULSE":"BOOL"}}
+    frames = [{"ENABLED":bool(e),"BUTTON":bool(b)} for e,b in [(0,1),(1,1),(1,1),(0,0),(1,1),(1,0),(1,1)]]
+    backend = OpenLinuxBackend(real_toolchain,tmp_path/"state")
+    results = _replay(backend,tmp_path,text,signals,frames,"pulse")
+    assert [r["PULSE"] for r in results] == [False,True,False,False,False,False,True]
+    coil = list(root.iter(Q+"coil"))[-1]
+    coil.set("edge","falling")
+    both = import_ld(ET.tostring(root,encoding="unicode"))
+    assert "F_TRIG" in both and both.count("(CLK :=")==2
+
+
+def test_local_continuation_preserves_branch_power():
+    xml = export_flow(_program("IF FLAG THEN B:=FLAG; END_IF;"))["xml"]
+    root = ET.fromstring(xml)
+    ld = root.find(f".//{Q}LD")
+    for n in ld:
+        n.attrib.pop("executionOrderId",None)
+    coil = ld.find(Q+"coil")
+    before = list(ld).index(coil)
+    target = coil.find(f".//{Q}connection")
+    connector = ET.Element(Q+"connector", name="Link", localId="800")
+    point = ET.SubElement(connector,Q+"connectionPointIn")
+    ET.SubElement(point,Q+"connection",refLocalId=target.get("refLocalId"))
+    target.set("refLocalId","801")
+    end = ET.Element(Q+"continuation", name="Link", localId="801")
+    ET.SubElement(end,Q+"connectionPointOut")
+    ld.insert(before,connector)
+    ld.insert(before+1,end)
+    assert import_ld(ET.tostring(root,encoding="unicode")) == import_ld(xml)
+    end.set("name","Other")
+    with pytest.raises(ValueError, match="connector"):
+        import_ld(ET.tostring(root,encoding="unicode"))

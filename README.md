@@ -40,10 +40,10 @@ flowchart LR
 | 本地 ST 执行 | 固定版本 MatIEC 编译器，Linux / macOS 原生扫描运行时 |
 | 需求验收 | `verify` 编译并执行逐扫描输入与预期输出场景 |
 | 目标扩展 | schema3 项目适配器提供设备自己的构建、下装和监控实现 |
-| 双向编辑 | ST 与梯形图共用草稿，可改触点、线圈、引脚、计算式、分支、循环和跳转，按原场景逐扫描对比接口值 |
+| 双向编辑 | ST、梯形图与 PLCopen XML 联动，可改指令引脚、函数体、分支、循环和跳转，按原场景逐扫描对比接口值 |
 | 只读监视 | 实时接口、数组与结构体成员、嵌套功能块实例、未知值筛选、逐帧回放和时序图 |
 | 执行轨迹 | 本地编译可开启 `--trace`，按执行顺序查看支持的赋值与调用返回值 |
-| PLCopen 交换 | 在支持范围内双向转换 XML 和 ST，覆盖布尔、数值、定时器、计数器、标准函数与周期任务 |
+| PLCopen 交换 | 按 TC6 2.01 交换有序 LD，支持数组、结构体、嵌套循环、自定义函数和功能块 |
 | 结构化梯形图 | 用 PLC-IDF JSON 保存网络、嵌套控制结构、声明和注释，重新导入生成 ST |
 | 模型读取 | 无需 MATLAB，静态检查 SLX 结构并提取其中的函数文本 |
 
@@ -82,7 +82,7 @@ plcidf init projects/logic_lab --template motor
 plcidf -C projects/logic_lab edit --verify --trace
 ```
 
-打开终端网址，点击触点切换常开常闭，或拖入其他变量。直接修改 ST 时，右侧梯形图自动更新。点击“验证草稿”可在临时工程内按原需求复验。保存只写工程 ST，不向 PLC 下装。
+打开终端网址，点击触点切换常开常闭，或拖入其他变量。直接修改 ST 时，右侧梯形图自动更新。也可以切换到 [XML](docs/usage/PLCOPEN_FLOW.md)，修改连接和参数，自动重建 ST 与图形。点击“验证草稿”可在临时工程内按原需求复验。保存只写工程 ST，不向 PLC 下装。
 
 ![电机控制的 ST 和梯形图双向编辑](docs/assets/motor-edit.png)
 
@@ -156,10 +156,14 @@ plcidf -C /path/to/application monitor --options /path/to/monitor.json --execute
 plcidf ladder export examples/open_linux/boolean_ladder/main.st \
   --output-dir /tmp/boolean_ladder --json
 
+plcidf ladder export examples/open_linux/structured/main.st \
+  --plcopen --output-dir /tmp/structured_ld --json
+plcidf ladder import /tmp/structured_ld/program.ld.xml --output /tmp/restored.st --json
+
 plcidf model inspect /path/to/model.slx --json
 ```
 
-默认导出组合布尔逻辑。`--extended` 支持异或、顺序线圈、自锁与部分条件赋值。`--typed` 生成带数值运算、标准块和任务的 PLCopen XML。涉及数组、动态循环或提前退出时，使用 `--structured` 生成 [PLC-IDF 结构化梯形图](docs/usage/STRUCTURED_LD.md)。厂商软件导入和设备编译须单独验证，详见 [ST → 梯形图](docs/usage/ST_TO_LADDER.md)。SLX 读取只分析文件结构和源码，不执行仿真。
+默认导出组合布尔逻辑。`--extended` 支持异或、顺序线圈、自锁与部分条件赋值。`--typed` 生成带数值运算、标准块和任务的 PLCopen XML。`--plcopen` 通过标准 XML 节点和连线保留数组、循环与提前退出。若还要保留原始注释和排版，使用 `--structured` 生成 [PLC-IDF 结构化梯形图](docs/usage/STRUCTURED_LD.md)。厂商软件导入和设备编译须单独验证，详见 [ST → 梯形图](docs/usage/ST_TO_LADDER.md)。SLX 读取只分析文件结构和源码，不执行仿真。
 
 ## 🧪 测试
 
@@ -192,6 +196,8 @@ docs/             架构、使用说明和能力边界
 | [文档入口](docs/README.md) | 阅读顺序与接口导航 |
 | [架构与项目规范](docs/architecture.md) | SDK / 应用分离、schema3、适配器和完整命令流程 |
 | [双向编辑](docs/usage/EDIT.md) | 改图、改 ST、导入、草稿验收与实时切换 |
+| [PLCopen 双向转换](docs/usage/PLCOPEN_FLOW.md) | 修改 XML、还原控制结构与校验结果 |
+| [指令与函数编辑](docs/usage/INSTRUCTIONS.md) | 嵌套调用、引脚和函数体 |
 | [结构化梯形图](docs/usage/STRUCTURED_LD.md) | 交换嵌套控制结构、网络与原始声明 |
 | [按实例查看和编辑](docs/usage/EDIT_UNITS.md) | 区分实例状态与共享的功能块定义 |
 | [复合变量及执行轨迹](docs/usage/TRACE.md) | 数组、结构体、嵌套实例和执行顺序 |

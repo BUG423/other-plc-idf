@@ -152,7 +152,7 @@ plcidf -C /tmp/counter_demo stop --run-id "$RUN_ID" --json
 
 `plcidf watch` 将当前项目的 ST、逻辑网络和观测数据绑定到同一运行版本。`--run-id` 使用本地 `monitor`，`--verify` 编译执行场景，`--replay` 校验已有证据。schema3 项目仅在 `--execute` 时调用 `monitor`。网页只读采样缓存，浏览器不参与控制。采集范围与接入方式见[实时监视与回放](usage/WATCH.md)。
 
-`plcidf ladder export` 默认转换组合布尔逻辑，`--extended` 支持有序布尔赋值、自锁、置位与复位，`--typed` 增加类型化运算、标准块和周期任务。这三种模式输出 SVG、PLCopen XML 和 JSON。`--structured` 单独输出 [PLC-IDF 结构化图](usage/STRUCTURED_LD.md)，按原顺序保留嵌套分支和循环，并检查从图重建的 ST。各模式的能力见 [ST → 梯形图](usage/ST_TO_LADDER.md)。厂商工具导入、编译和下装均需单独验收。
+`plcidf ladder export` 默认转换组合布尔逻辑，`--extended` 支持有序布尔赋值、自锁、置位与复位，`--typed` 增加类型化运算、标准块和周期任务。`--plcopen` 通过[有序 LD 网络](usage/PLCOPEN_FLOW.md)交换分支、循环、数组、结构体和多个程序单元。这四种模式输出 SVG、PLCopen XML 和 JSON。`--structured` 单独输出 [PLC-IDF 结构化图](usage/STRUCTURED_LD.md)，按原顺序保留嵌套分支和循环，并检查从图重建的 ST。各模式的能力见 [ST → 梯形图](usage/ST_TO_LADDER.md)。厂商工具导入、编译和下装均需单独验收。
 
 `plcidf model inspect` 静态解析指定 SLX 的 ZIP/XML、函数文本和引用结构，不安装或启动 MATLAB，也不执行模型回调。需要执行或重建的复杂模型关系会保留为未解析项。
 

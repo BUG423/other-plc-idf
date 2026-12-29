@@ -16,6 +16,10 @@ plcidf ladder export examples/open_linux/boolean_ladder/main.st \
 
 ## 交换嵌套控制结构与动态循环
 
+使用 `plcidf ladder export examples/open_linux/structured/main.st --plcopen --output-dir /tmp/structured_ld` 可以直接生成标准 XML、SVG 和图形摘要。回导时读取实际连接和控制转移，参见[PLCopen 交换与图文联动](PLCOPEN_FLOW.md)。兼容格式 `--typed` 的限制只适用于该选项。
+
+### 保留原始排版与注释
+
 ```bash
 demo="$(mktemp -d)"
 plcidf ladder export examples/open_linux/structured/main.st --structured --output-dir "$demo/ld" --json
@@ -33,12 +37,12 @@ plcidf ladder export examples/open_linux/motor/main.st --typed --output-dir "$de
 plcidf ladder import "$demo/ld/program.ld.xml" --output "$demo/back.st" --json
 ```
 
-`--typed` 读一个完整 PROGRAM，输出独立 XML、连线示意 SVG 和 `plcidf.ladder.typed.v1` 清单。涉及任务时保留周期、优先级、程序实例和绑定。导出前自动按 [LD 导入约定](LD_IMPORT.md) 重新解析 XML，检查类型、依赖和执行顺序。该检查不执行代码。默认模式使用下文的布尔转换器。`--extended`、`--typed`、`--structured` 三个选项互斥。
+`--typed` 读一个完整 PROGRAM，输出独立 XML、连线示意 SVG 和 `plcidf.ladder.typed.v1` 清单。涉及任务时保留周期、优先级、程序实例和绑定。导出前自动按 [LD 导入约定](LD_IMPORT.md) 重新解析 XML，检查类型、依赖和执行顺序。该检查不执行代码。默认模式使用下文的布尔转换器。`--extended`、`--typed`、`--structured` 和 `--plcopen` 互斥。
 
 - 支持 BOOL、INT、DINT、UINT、UDINT、REAL、TIME 的 VAR、VAR_INPUT、VAR_OUTPUT、单值初值、常闭触点、线圈和置位复位。仅给 ST 文件时，VAR 保持为内部变量。编辑器导出还使用本地清单所声明的输入输出方向。
 - 支持导入器列出的标准函数和功能块，使用有序的真实数据连线。实例需要在读取其输出前无条件调用一次，显式列出所有输入，至少一个输出有消费者。支持输出映射。数值类型转换要显式写出。中缀除法和 MOD 限制为非零整数字面量除数。
 - 嵌套 IF / ELSIF / ELSE 使用内部 BOOL 保存分支条件，整数 CASE 在入口捕获一次选择值，支持枚举和闭区间。前面语句修改原始条件不会使后续分支额外执行。条件赋常量可转为 S/R，其他受支持赋值可用 SEL 选择旧值或新值。这只保持普通内存扫描结果，不保证写入次数。会引入未选分支运算风险的表达式拒绝导出。
-- 支持顶层、正步长、常数边界的 FOR，展开 1 至 32 次迭代，保留最终递增后的索引。拒绝修改循环变量、越界、嵌套循环和循环内状态块调用。动态循环、提前退出、结构体、数组、用户块等请在[双向编辑器](EDIT.md)中处理，不将无法独立交换的 ST 藏入 XML。
+- 支持顶层、正步长、常数边界的 FOR，展开 1 至 32 次迭代，保留最终递增后的索引。拒绝修改循环变量、越界、嵌套循环和循环内状态块调用。动态循环、提前退出、结构体、数组、用户块等可使用 [`--plcopen`](PLCOPEN_FLOW.md)，不将无法独立交换的 ST 藏入 XML。
 - 导入后可能增加保存中间值的局部变量。带溢出、舍入、非有限值、函数定义域或不同运行时语义的程序需另外验证。导出不会替换项目源码或执行设备动作。离线编译回放检查见 `src/plc_idf/tests/test_typed_ladder.py`。
 
 ## 默认与扩展模式
@@ -119,7 +123,7 @@ python -m pytest src/plc_idf/tests/test_ladder.py src/plc_idf/tests/test_ladder_
 ## 验证边界
 
 - 单个程序最多 128 条网络，每条网络最多 256 条并联通路，每条通路最多 128 个触点。另有源码、嵌套深度、条件展开以及全程序通路和触点总量限制。超限或遇到不支持的语义时，在创建输出目录前报错。
-- 本地检查包括变量、连接、ID、无环、线圈存储方式及显式执行顺序。**尚未验收官方完整 XSD、厂商编辑器导入、编译或真机行为**。在外部编辑器中须单独核对扫描顺序、变量保持属性、任务、I/O 映射和目标平台行为。
+- 本地检查包括变量、连接、ID、无环、线圈存储方式及显式执行顺序。可独立使用[官方 2.01 XSD](PLCOPEN_XSD.md)检查示例。厂商编辑器导入、编译和真机行为尚未验收。在外部编辑器中须单独核对扫描顺序、变量保持属性、任务、I/O 映射和目标平台行为。
 - 布尔模式仅限上表范围。数值算法和计时器可使用上文的 `--typed`，无法独立交换的控制结构继续保留在工程 ST 中。
 
 ## 官方依据

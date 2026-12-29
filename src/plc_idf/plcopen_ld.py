@@ -13,7 +13,7 @@ import re
 
 from .edit_instructions import TypedEditor
 from .ladder import LadderError
-from .ladder_import import (_id, _modifier, _name, _one, _only,
+from .ladder_import import (_Field, _id, _modifier, _name, _one, _only,
                             _refs, _require, _text, parse_ld)
 from .plcopen_flow import Lift, Lower, Step, Term, expression, pins
 from .structured_ld import _export_graph
@@ -124,8 +124,11 @@ class _Reader:
     Crossing a control boundary with a cached wire could silently read the
     value from a different iteration. Never silently duplicate that read.
     """
-    def __init__(self, ld, model):
+    def __init__(self, ld, model, edges):
         self.model = model
+        self.edges = edges
+        self.connectors = {}
+        self.connector_names = set()
         self.wires = {}
         self.rails, self.coils, self.seen = set(), set(), set()
         self.steps = []
@@ -150,7 +153,7 @@ class _Reader:
                          "right power rail must terminate coils")
             elif node.tag.endswith("PowerRail"):
                 _require(node.tag=="leftPowerRail", "unknown power rail")
-        _require(not self.wires and self.steps, "unused LD data or missing actions")
+        _require(not self.wires and not self.connectors and self.steps, "unused LD data or missing actions")
 
     def read(self, node, *, optional=False):
         if optional and not node.findall("connectionPointIn"):
@@ -173,7 +176,7 @@ class _Reader:
         self.wires[key] = (pin,value)
 
     def action(self, step):
-        _require(not self.wires, "a wire cannot cross a control, call or write boundary")
+        _require(not self.wires and not self.connectors, "a wire cannot cross a control, call or write boundary")
         _require(len(self.steps)<1024, "too many LD actions")
         self.steps.append(step)
 
@@ -213,9 +216,19 @@ class _Reader:
                 _require(_operand_type(self.model,term)==typed[2], "typed operation and operands disagree")
             self.put(key,term,"OUT")
 
+    def edge(self, key, value):
+        # One retained edge state per element. Invoke at the original point
+        # in the branch/iteration, including when incoming power is false.
+        if key not in self.edges:
+            return value
+        instance = self.edges[key]
+        self.model.check_value(value.text(), "BOOL")
+        self.action(Step("call", instance, inputs=(("CLK",value),)))
+        return Term(instance+".Q")
+
     def node(self, node):
         key, tag = _id(node.get("localId")), node.tag
-        inverse, _, mode = _modifier(node, storage=tag=="coil")
+        inverse, _, mode = _modifier(node, storage=tag=="coil", edge=tag in ("coil","contact"))
         if tag in _TRANSFERS:
             _only(node,*(["connectionPointIn"] if tag!="label" else []))
             _require(not (set(node.attrib)-{"label","localId","width","height","executionOrderId","globalId"}),
@@ -226,6 +239,18 @@ class _Reader:
             if test:
                 self.model.check_value(test.text(),"BOOL")
             self.action(Step(tag,label,test))
+        elif tag in ("connector", "continuation"):
+            label = _name(node.get("name")).upper()
+            _require(not inverse, "unsupported connector inversion")
+            if tag == "connector":
+                _only(node, "connectionPointIn")
+                _require(label not in self.connector_names, "duplicate connector")
+                self.connector_names.add(label)
+                self.connectors[label] = self.read(node)
+            else:
+                _only(node, "connectionPointOut")
+                _require(label in self.connectors, "missing or reused connector")
+                self.put(key, self.connectors.pop(label))
         elif tag in ("inVariable","contact"):
             contact = tag=="contact"
             name = "variable" if contact else "expression"
@@ -242,6 +267,8 @@ class _Reader:
                 value = Term("NOT",(value,))
             if contact:
                 feed = self.read(node)
+                self.model.check_value(feed.text(),"BOOL")
+                value = self.edge(key, value)
                 if feed != Term("TRUE"):
                     value = Term("AND",(feed,value))
             self.put(key,value)
@@ -260,7 +287,8 @@ class _Reader:
             if len(refs)==1 and getattr(self,"instance",None) and refs[0][0]==self.instance[0]:
                 _,inst,ports = self.instance
                 pin = refs[0][1]
-                _require(pin in ports and self.steps[-1].kind=="call" and not inverse and mode=="none"
+                _require(pin in ports and self.steps[-1].kind=="call" and self.steps[-1].name==inst
+                         and key not in self.edges and not inverse and mode=="none"
                          and pin not in dict(self.steps[-1].outputs), "invalid block output mapping")
                 _require(expected==self.model.block_pins[self.model.types[inst]][pin], "block output type mismatch")
                 call = self.steps.pop()
@@ -270,6 +298,7 @@ class _Reader:
             if inverse:
                 value = Term("NOT",(value,))
             self.model.check_value(value.text(), expected)
+            value = self.edge(key,value)
             if mode == "none":
                 self.action(Step("write",dest,value))
             else:
@@ -288,7 +317,24 @@ def read_flow(root, pou, ld, name, map_io=False):
     from .plcopen_types import read_types
     try:
         header, fields, mappings = read_types(root, pou, name, map_io=map_io)
-        steps = _Reader(ld, _environment(header)).steps
+        edges = {}
+        occupied = set(_Model(header).words)
+        for node in ld:
+            if node.tag not in ("contact","coil") or node.get("edge","none")=="none":
+                continue
+            _require(pou.get("pouType")!="function", "FUNCTION cannot store edge state")
+            key = _id(node.get("localId"))
+            kind = {"rising":"R_TRIG","falling":"F_TRIG"}.get(node.get("edge"))
+            _require(kind and len(edges)<128, "invalid or excessive edge elements")
+            instance = f"LDEDGE{key}"
+            while instance in occupied:
+                instance += "X"
+                _require(len(instance)<=63, "no available edge instance identifier")
+            edges[key] = instance
+            occupied.add(instance)
+            fields[instance] = _Field(instance, "VAR", kind)
+            header += f"VAR\n    {instance} : {kind};\nEND_VAR\n"
+        steps = _Reader(ld, _environment(header),edges).steps
         body = Lift(steps).source()
         restored = _export_graph(header+"\n"+body+"\nEND_PROGRAM", TypedEditor)
         _require(all(n["kind"]!="st" for n in restored["networks"]), "could not validate reconstructed LD actions")
