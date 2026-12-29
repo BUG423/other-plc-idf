@@ -23,7 +23,7 @@ def _project(root, manifest, mode):
     source = vr._read(root / manifest["source"], 1024 * 1024).decode("utf-8-sig")
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     external = manifest["schema_version"] == 3
-    signals = validate_signals(manifest.get("signals", None if external else vr.LEGACY_SIGNALS))
+    signals = validate_signals(manifest.get("signals", ({} if mode == "offline" else None) if external else vr.LEGACY_SIGNALS))
     task = manifest.get("task", {})
     if not isinstance(task, dict):
         raise ValueError("task must be an object")
@@ -45,7 +45,8 @@ def _frame(sample):
             raise ValueError("watch observations must not shadow a signal")
         values[name.upper()] = value
     return {"scan": sample["scan_count"], "elapsed_ms": sample["elapsed_ns"] / 1e6,
-            "values": values}
+            "values": values, **({"trace": sample["trace"], "trace_dropped": sample["trace_dropped"]}
+                                 if "trace" in sample else {})}
 
 
 def _replay(data, report, backend, manifest):
@@ -74,8 +75,8 @@ def _replay(data, report, backend, manifest):
         raise ValueError("invalid verification metadata")
     data.update(identities, traces=[], created_at=report.get("created_at"),
                 scenarios_sha256=bindings["scenarios"].get("sha256"),
-                watch_types=build.get("watch_types", {}),
-                omitted=build.get("watch_omitted", 0))
+                trace_sites=build.get("trace_sites"), watch_types=build.get("watch_types", {}),
+                watch_limited=build.get("watch_limited", False), omitted=build.get("watch_omitted", 0))
     remaining = MAX_REPLAY_BYTES
     for case in scenarios:
         if (not isinstance(case, dict) or not isinstance(case.get("name"), str)
@@ -98,7 +99,7 @@ def _replay(data, report, backend, manifest):
         record = {**identities, "schema": "plcidf.open-linux.replay.v1", "run_id": run_id,
                   "profile": SIGNALS_PROFILE if "signals" in manifest else PROFILE,
                   "sample_schema": 2, "signals": data["signals"], "cycle_ms": data["cycle_ms"],
-                  "watch_types": build.get("watch_types")}
+                  "trace_sites": build.get("trace_sites"), "watch_types": build.get("watch_types")}
         lines = raw.splitlines()
         if len(lines) != evidence.get("samples") or not 1 <= len(lines) <= vr.MAX_FRAMES_PER_SCENARIO:
             raise ValueError("invalid replay length")
@@ -121,8 +122,8 @@ def _local_reader(data, backend, run_id):
                 or report["run_id"] != run_id):
             raise ValueError("run source, session or signals differ from the selected project")
         if report["bundle_integrity"] == "verified" and "build_hash" not in data:
-            data.update(vr._hashes(report), watch_types=report["watch_types"],
-                        omitted=report.get("watch_omitted", 0))
+            data.update(vr._hashes(report), trace_sites=report.get("trace_sites"), watch_types=report["watch_types"],
+                        watch_limited=report.get("watch_limited", False), omitted=report.get("watch_omitted", 0))
         if not report["ok"] or report["bundle_integrity"] != "verified":
             return {"status": report["status"], "frame": None}
         sample = report["sample"]
@@ -185,6 +186,11 @@ def watch_project(root, manifest, backend, args):
     execution. Polling intervals are in ms, call deadlines in seconds.
     Invalid inputs raise ValueError, file/socket failures raise OSError.
     """
+    editing = args.command == "edit"
+    if editing:
+        args.output = None
+    if args.trace and not args.verify:
+        raise ValueError("--trace is a build option, use it with --verify or build")
     if not 100 <= args.sample_ms <= 10000 or not 0 <= args.port <= 65535 or not 0 < args.timeout <= 30:
         raise ValueError("watch needs 100..10000 ms, port 0..65535 and timeout in (0,30] seconds")
     if args.report and not args.replay:
@@ -195,7 +201,11 @@ def watch_project(root, manifest, backend, args):
                         or args.output.exists() or not args.output.parent.is_dir()):
         raise ValueError("--output must be a new .html file under an existing directory")
     reader = None
-    if backend is None:
+    if editing and not (args.run_id or args.verify or args.replay or args.execute):
+        if args.options:
+            raise ValueError("adapter options require edit --execute")
+        data = _project(root, manifest, "offline")
+    elif backend is None:
         from .project_adapter import load_project, perform
         if args.run_id or args.replay or args.verify:
             raise ValueError("external targets support watch via monitor only")
@@ -219,7 +229,7 @@ def watch_project(root, manifest, backend, args):
     elif args.verify or args.replay:
         data = _project(root, manifest, "replay")
         if args.verify:
-            report = vr.verify_project(root, backend, timeout_s=args.timeout,
+            report = vr.verify_project(root, backend, timeout_s=args.timeout, trace=args.trace,
                                        report_path=root / ".plcidf" / "verification.json")
             if report.get("stage") not in ("complete", "assertions") or not report.get("report_written"):
                 return report
@@ -230,4 +240,7 @@ def watch_project(root, manifest, backend, args):
     else:
         raise ValueError("choose --run-id, --verify or --replay for a local project")
     data["interval_ms"] = args.sample_ms
+    if editing:
+        from .editor import serve_editor
+        return serve_editor(root, manifest, backend, data, reader, args)
     return present(data, reader, port=args.port, output=args.output, as_json=args.json)

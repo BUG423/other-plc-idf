@@ -4,6 +4,7 @@
 const $ = id => document.getElementById(id);
 const data = JSON.parse($("data").textContent);
 const replay = data.mode === "replay";
+let editor = null;
 const groups = [
   ["I", "输入", data.signals.inputs], ["Q", "输出", data.signals.outputs],
   ["M", "内部变量与引脚", data.watch_types || {}]
@@ -28,14 +29,15 @@ const value = key => values[key] ?? null;
 const tag = key => `<span class="value ${tone(value(key))}">${esc(text(value(key),key))}</span>`;
 const pad = n => String(n).padStart(2,"0");
 const healthy = () => ["running","completed","stopped","replay"].includes(quality);
-const related = (key, ref) => key === ref || key.startsWith(ref + ".");
-const keysFor = name => types.has(name) ? [name] : keys.filter(key => key.startsWith(name + "."));
+const related = (key, ref) => key === ref || key.startsWith(ref + ".") || key.startsWith(ref+"[");
+const keysFor = name => types.has(name) ? [name] : keys.filter(key => related(key,name));
 const lineKeys = n => [...new Set((data.references[n-1] || []).flatMap(keysFor))];
-const captions = {running:"实时监视", replay:"场景回放", starting:"等待采样", completed:"已结束 · 历史值",
+const captions = {idle:"离线编辑",running:"实时监视", replay:"场景回放", starting:"等待采样", completed:"已结束 · 历史值",
   stopped:"已停止 · 历史值", "stale-unverified":"数据过期", "sample-unverified":"采样校验失败",
   "bundle-changed-unverified":"构建已改变", offline:"连接中断", unknown:"采样停止 · 未知",
   "exited-unverified":"运行状态未确认", faulted:"运行异常"};
-const descriptions = {ladder:"通路按扫描末值推导 · 点击线圈查看条件", source:"行内标注为扫描末值 · 点击变量联动定位",
+const descriptions = {events:"本次扫描实际执行的 MAIN 语句 · 数值取自每条语句完成时",
+  edit:"编辑同一份 ST 草稿",ladder:"通路按扫描末值推导 · 点击线圈查看条件", source:"行内标注为扫描末值 · 点击变量联动定位",
   timeline:"横轴为采样帧 · 各行独立缩放 · 点击曲线定位"};
 
 function signals() {
@@ -48,7 +50,7 @@ function signals() {
     html += `<div class="group"><b>${symbol}</b>${title}<span>${rows.length}</span></div>`;
     for (const name of rows) {
       const key = name.toUpperCase(), v = value(key);
-      html += `<button class="point ${selected===key?"selected":""}" data-key="${esc(key)}"
+      html += `<button class="point ${selected===key?"selected":""}" data-key="${esc(key)}" draggable="${!!data.editor}"
         aria-pressed="${selected===key}" title="${esc(name)} · ${esc(map[name])} · ${esc(text(v,key))}">
         <i class="lamp ${tone(v)}"></i><span class="name">${esc(name)}</span>
         <span class="type">${esc(map[name])}</span>${tag(key)}</button>`;
@@ -71,6 +73,7 @@ function operand(raw) {
 }
 function contact(c) {
   if (c.before_write || !hasSample) return null;
+  if (c.variable==="TRUE" || c.variable==="FALSE") return c.variable==="TRUE";
   if (!c.op) return typeof value(c.variable) === "boolean" ? value(c.variable) : null;
   let a = operand(c.left), b = operand(c.right);
   if (!known(a) || !known(b) || typeof a !== typeof b) return null;
@@ -135,6 +138,7 @@ function drawContact(c,x,y) {
       label(0,4,c.negated ? ({"=":"<>","<>":"=",">=":"<","<=":">",">":"<=","<":">="})[c.op] : c.op,cls) :
     `<path class="symbol ${cls}" d="M-10 -11v22 M10 -11v22 ${c.negated?"M-14 14L14 -14":""}"/>`;
   return element(key, `<g transform="translate(${x} ${y})">` +
+    '<rect x="-29" y="-32" width="58" height="66" fill="transparent"/>' +
     label(0,-19,c.op && c.negated ? "NOT ("+c.variable+")" : c.variable,"label "+picked(key))+symbol+
     label(0,28,status,c.op?cls:tone(v))+"</g>", c.variable+" · "+(c.negated?"取反 · ":"")+status);
 }
@@ -142,6 +146,7 @@ function drawCoil(r,x,y,total) {
   const v = value(r.target), letter = ({set:"S",reset:"R"})[r.kind] || "";
   const state = tone(letter ? total : v);
   return element(r.target, `<g transform="translate(${x} ${y})">` +
+    '<rect x="-29" y="-32" width="58" height="66" fill="transparent"/>' +
     label(0,-19,r.target,"label "+picked(r.target)) +
     `<path class="symbol ${state}" d="M-8 -12Q-23 0 -8 12 M8 -12Q23 0 8 12"/>` +
     label(0,4,letter,state)+label(0,28,(letter?"末值 ":"")+text(v,r.target),tone(v))+"</g>",r.text);
@@ -165,7 +170,7 @@ function drawBlock(r,x,y,w,inputs,outputs) {
       row += wire(a,yy-4,b,yy-4,v);
       row += label(b+(out?6:-6),yy,link,"note",out?"start":"end");
     }
-    return element(key,row,key+" · "+text(v,key));
+    return `<g data-pin="${esc(k)}">${element(key,row,key+" · "+text(v,key))}</g>`;
   }
   inputs.forEach((k,i)=>html+=pin(k,i,false));
   outputs.forEach((k,i)=>html+=pin(k,i,true));
@@ -194,17 +199,18 @@ function drawing(r, available) {
   const first = cy-(paths.length-1)*35, last = cy+(paths.length-1)*35;
   let html = `<svg role="img" aria-label="${esc(r.text)}" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
     <path class="rail" d="M${left} 0V${h} M${right} 0V${h}"/>`;
-  const total = power(r.paths);
+  const supply = hasSample ? (r.supply_paths ? power(r.supply_paths) : true) : null;
+  const total = and(supply,power(r.paths));
   if (!block || guarded) {
-    html += wire(left,cy,start,cy,hasSample?true:null)+wire(start,first,start,last,hasSample?true:null);
+    html += wire(left,cy,start,cy,supply)+wire(start,first,start,last,supply);
     html += wire(end,first,end,last,total);
     paths.forEach((path,i)=>{
       const y = first + i*70;
-      let from = start, v = hasSample ? r.paths.length>0 : null;
+      let from = start, v = hasSample ? and(supply,r.paths.length>0) : null;
       path.forEach((c,j)=>{
         const x = start+Math.round((end-start)*(j+.5)/path.length);
         const dx = c.op ? 21 : 10;
-        html += wire(from,y,x-dx,y,v) + drawContact(c,x,y);
+        html += wire(from,y,x-dx,y,v) + `<g data-path="${i}" data-contact="${j}">${drawContact(c,x,y)}</g>`;
         from=x+dx; v=and(v,closed(c));
       });
       html+=wire(from,y,end,y,v);
@@ -222,7 +228,7 @@ function drawing(r, available) {
     html+=label(target,cy-7,r.expression+" → "+r.target,"label "+picked(r.target));
     html+=label(target,cy+16,text(value(r.target),r.target),tone(value(r.target)));
   } else {
-    html+=wire(end,cy,target-15,cy,total)+drawCoil(r,target,cy,total);
+    html+=wire(end,cy,target-15,cy,total)+'<g data-coil="">'+drawCoil(r,target,cy,total)+"</g>";
     html+=wire(target+15,cy,right,cy,r.kind==="coil"?value(r.target):total);
     if (r.guard_paths) {
       const enable = power(r.guard_paths);
@@ -290,6 +296,22 @@ function timeline() {
   }).join("");
 }
 
+// Each event is emitted at a validated statement site. Multiple rows may
+// share a line or even a site (loop). Never reconstruct them from end values.
+function events(frame) {
+  if (!frame) return '<p class="empty">暂无可用采样</p>';
+  if (!frame.trace) return '<p class="empty">此构建未开启执行轨迹</p>';
+  const lost = frame.trace_dropped ? `<p class="event-note">容量限制，本扫描另有 ${frame.trace_dropped} 条未记录。</p>` : "";
+  return lost+(frame.trace.map((item,i)=>{
+    const hits = Object.entries(item.values);
+    const hit = selected ? hits.some(([k])=>related(k,selected)) : item.line===line;
+    return `<div class="event-row ${hit?"hit":""}">
+      <span>${pad(i+1)}</span><button data-source="${item.line}" title="列 ${item.column}">L${item.line} ↗</button>
+      <div><strong>${item.kind==="call"?"调用":"赋值"}　${esc(item.target)}</strong>
+      <div class="badges">${hits.map(([k,v])=>`<button class="value ${tone(v)}" data-key="${esc(k)}">${esc(k)} = ${esc(text(v,k))}</button>`).join("")}</div></div></div>`;
+  }).join("") || '<p class="empty">本次扫描未记录语句事件</p>');
+}
+
 function render(locate=false) {
   const frame = healthy() || !following ? frames[index] : null;
   hasSample = !!frame;
@@ -301,14 +323,16 @@ function render(locate=false) {
   $("elapsed").textContent = frame?Number(frame.elapsed_ms.toFixed(2))+" ms":"—";
   $("timing").textContent = [data.cycle_ms?"周期 "+data.cycle_ms+" ms":"",
     following && quality==="running" ? "样本 "+age+" ms 前":""].filter(Boolean).join(" · ");
+  document.querySelector('[data-tab="events"]').hidden = !data.trace_sites?.length && !frame?.trace;
   $("explanation").textContent = descriptions[tab];
   $("clear").hidden = !selected && !line;
   $("clear").textContent = (selected || "L"+line)+" ×";
   $("clear").title = "清除定位";
   document.querySelectorAll("[data-tab]").forEach(btn=>btn.setAttribute("aria-pressed",String(btn.dataset.tab===tab)));
-  const warnings = [...data.warnings];
+  const warnings = tab==="edit" ? [] : [...data.warnings];
+  if (data.watch_limited) warnings.push("复合类型或维度超过采样能力，部分成员不可用。");
   if (data.omitted) warnings.push("采样容量限制，已省略 "+data.omitted+" 个内部观测点。");
-  if (!healthy() && quality!=="starting") warnings.unshift("当前值不可用。历史采样仅供回看。");
+  if (!healthy() && quality!=="starting" && quality!=="idle") warnings.unshift("当前值不可用。历史采样仅供回看。");
   $("notice").hidden = !warnings.length;
   $("notice").textContent = warnings.join(" ");
   if (replay) {
@@ -333,8 +357,13 @@ function render(locate=false) {
   const scroll = [...plot.querySelectorAll(".drawing")].map(d=>d.scrollLeft);
   signals();
   inspect();
+  if (editor) {
+    editor.paint(tab==="edit",locate);
+    plot.hidden = tab==="edit";
+    if (plot.hidden) return;
+  }
   plot.className = tab;
-  plot.innerHTML = tab==="ladder" ? ladder() : tab==="source" ? source() : timeline();
+  plot.innerHTML = tab==="ladder" ? ladder() : tab==="source" ? source() : tab==="events" ? events(frame) : timeline();
   plot.querySelectorAll(".drawing").forEach((d,i)=>{ if (scroll[i]) d.scrollLeft=scroll[i]; });
   if (focused.dataset.key || focused.dataset.source) {
     const attr = focused.dataset.key ? "key" : "source";
@@ -379,6 +408,7 @@ $("scenario").onchange = e=>{
 $("filter").oninput = signals;
 $("clear").onclick = ()=>{selected=""; line=0; render();};
 document.addEventListener("click", e=>{
+  if (editor && e.composedPath().includes($("studio"))) return;
   const el = e.target.closest("[data-tab],[data-key],[data-source],.trace svg");
   if (!el) return;
   if (el.matches(".trace svg")) {
@@ -397,7 +427,8 @@ $("details").onclick = ()=>{
   if (replay) Object.assign(rows,{"报告创建时间":data.created_at,"场景 SHA-256":data.scenarios_sha256});
   $("info").innerHTML = "<dl>"+Object.entries(rows).map(([k,v])=>`<dt>${k}</dt><dd>${esc(v||"未知")}</dd>`).join("")+
     "</dl>线圈和引脚显示采样值。通路由扫描末值推导，不能证明某条语句实际执行。"+
-    (data.mode==="adapter"?"接口值与来源由项目适配器报告，未独立核实设备写入。":"本机 MatIEC 运行结果，未连接物理 I/O。")+
+    (data.trace_sites?.length ? "执行轨迹仅涵盖已插桩语句。" : "")+
+    (data.mode==="offline"?"未关联任何运行或回放。":data.mode==="adapter"?"接口值与来源由项目适配器报告，未独立核实设备写入。":"本机 MatIEC 运行结果，未连接物理 I/O。")+
     (replay?"回放每 500 ms 前进一扫描，底栏时间为 IEC 虚拟时间。":"仅保留浏览器最近 300 帧，采样间可能漏掉短脉冲。");
   $("identity").showModal();
 };
@@ -438,5 +469,14 @@ if (replay) {
   for (const trace of data.traces) $("scenario").add(new Option(trace.name));
 }
 window.addEventListener("resize",()=>render());
+if (data.editor) {
+  if (data.mode==="offline") {
+    quality="idle"; following=false;
+    $("origin").textContent=data.target+" · 无采样";
+    $("live-caption").hidden=true;
+  }
+  editor=createEditor();
+  tab="edit";
+}
 render();
-if (!replay) poll();
+if (!replay && data.mode!=="offline") poll();

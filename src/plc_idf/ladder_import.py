@@ -1,0 +1,544 @@
+"""Offline, graph-based PLCopen TC6 LD import for a single program.
+
+Input is XML text. Output is editable Structured Text with one local task.
+Only checked identifiers, supported literals and known operations enter ST.
+No adapter, device, compiler or file is accessed. This is a bounded importer,
+not a complete XSD validator. See docs/usage/LD_IMPORT.md for the wire and
+execution-order conventions and the limits of cross-vendor equivalence.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass
+from decimal import Decimal
+import re
+import xml.etree.ElementTree as ET
+
+from .backends.watch import BLOCK_PINS
+from .ladder import LadderError, NS
+from .open_contract import SUPPORTED_TYPES, _RESERVED, validate_value
+
+
+MAX_XML_BYTES = 8 * 1024 * 1024
+_MAX_SOURCE = 512 * 1024
+_LOCAL_TASK = ("Config0", "Res0", "scan", "instance0", 0)
+_SCOPES = {"inputVars": "VAR_INPUT", "outputVars": "VAR_OUTPUT", "localVars": "VAR"}
+_SCALARS = SUPPORTED_TYPES | {"TIME"}
+# Public pin names/types follow the pinned MatIEC lib/C/iec_std_FB.h. An
+# explicit output partition avoids treating an instance's inputs as outputs.
+_OUTPUTS = {
+    "R_TRIG": {"Q"}, "F_TRIG": {"Q"}, "SR": {"Q1"}, "RS": {"Q1"},
+    "TON": {"Q", "ET"}, "TOF": {"Q", "ET"}, "TP": {"Q", "ET"},
+    "CTU": {"Q", "CV"}, "CTD": {"Q", "CV"}, "CTUD": {"QU", "QD", "CV"},
+}
+_RESERVED_NAMES = _RESERVED | {"ON", "WITH", "VAR_TEMP", "NON_RETAIN", "PERSISTENT"}
+_NODES = {"leftPowerRail", "rightPowerRail", "contact", "coil", "block",
+          "inVariable", "outVariable"}
+
+
+def _require(condition, message):
+    if not condition:
+        raise LadderError(message)
+
+
+def _id(value):
+    _require(isinstance(value, str) and re.fullmatch(r"[0-9]{1,20}", value)
+             and int(value) < 2**64, "invalid or missing LD integer ID")
+    return int(value)
+
+
+def _name(value):
+    _require(isinstance(value, str) and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}", value)
+             and value.upper() not in _RESERVED_NAMES and "__" not in value and not value.endswith("_"),
+             f"unsupported IEC identifier {value!r}")
+    return value
+
+
+def _one(parent, tag, *, optional=False):
+    found = parent.findall(tag)
+    if optional and not found:
+        return None
+    _require(len(found) == 1, f"expected one {tag} in {parent.tag}")
+    return found[0]
+
+
+def _only(parent, *tags):
+    for child in parent:
+        _require(child.tag in tags, f"unsupported {child.tag} in {parent.tag}")
+
+
+def _text(node, tag):
+    item = _one(node, tag)
+    _require(not len(item) and item.text and len(item.text) <= 256, f"invalid LD {tag}")
+    return item.text.strip()
+
+
+def _bool(value):
+    _require(value.upper() in ("TRUE", "FALSE", "1", "0"), f"invalid BOOL {value!r}")
+    return value.upper() in ("TRUE", "1")
+
+
+def _time_ms(text):
+    match = re.fullmatch(r"(?:T|TIME)#([0-9]{1,12}(?:\.[0-9]{1,9})?)(MS|S|M|H|D)", text.upper())
+    _require(match, "expected an IEC duration literal with one time unit")
+    value = Decimal(match[1]) * {"MS": 1, "S": 1000, "M": 60000,
+                                 "H": 3600000, "D": 86400000}[match[2]]
+    _require(0 <= value <= 2**31 - 1 and value == int(value),
+             "duration must be a whole number of milliseconds in 0..2147483647")
+    return int(value)
+
+
+def _literal(text, kind):
+    _require(isinstance(text, str) and 0 < len(text) <= 96, f"missing or oversized {kind} literal")
+    if kind == "TIME":
+        return f"T#{_time_ms(text)}ms"
+    text = text.upper().removeprefix(kind + "#")
+    if kind == "BOOL":
+        return "TRUE" if _bool(text) else "FALSE"
+    if kind == "REAL":
+        _require(re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]{1,3})?", text),
+                 "invalid REAL literal")
+        validate_value(float(text), kind)
+        _require(float(text) != 0 or Decimal(text) == 0, "REAL literal underflow")
+        return text if "." in text or "E" in text else text + ".0"
+    _require(re.fullmatch(r"[+-]?[0-9]+", text), f"invalid {kind} literal")
+    return str(validate_value(int(text), kind))
+
+
+def _project(xml):
+    _require(isinstance(xml, str) and 0 < len(xml.encode()) <= MAX_XML_BYTES,
+             "LD XML must be nonempty Unicode text at most 8 MiB")
+    _require("\0" not in xml and not re.search(r"<!\s*(DOCTYPE|ENTITY)", xml, re.I),
+             "DTD, entities and NUL bytes are forbidden")
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as exc:
+        raise LadderError(f"invalid PLCopen XML: {exc}") from exc
+    prefixes = (f"{{{NS}}}", "{http://www.plcopen.org/xml/tc6_0200}")
+    _require(root.tag in (prefix + "project" for prefix in prefixes), "expected TC6 2.0/2.01 project")
+    prefix = root.tag[:-len("project")]
+    # Ignore layout and documentation, never evaluate vendor extensions. In
+    # particular, handleUnknown=implementation can carry executable logic.
+    pending = [(root, 0)]
+    count = 0
+    while pending:
+        node, depth = pending.pop()
+        count += 1
+        _require(count <= 100000 and depth <= 48, "LD XML size or nesting limit exceeded")
+        _require(node.tag.startswith(prefix), "foreign namespace in LD structure")
+        node.tag = node.tag[len(prefix):]
+        for child in list(node):
+            if child.tag == prefix + "addData":
+                _require(all(item.tag == prefix + "data" and item.get("handleUnknown") == "discard"
+                             for item in child), "unsupported vendor-specific LD implementation")
+                node.remove(child)
+            elif child.tag in (prefix + "documentation", prefix + "position", prefix + "relPosition",
+                               prefix + "fileHeader", prefix + "contentHeader", prefix + "comment"):
+                node.remove(child)
+            else:
+                pending.append((child, depth + 1))
+    _only(root, "types", "instances")
+    types = _one(root, "types")
+    _only(types, "dataTypes", "pous")
+    _require(not types.findall("dataTypes/*"), "user-defined data types are unsupported")
+    pous = _one(types, "pous")
+    _only(pous, "pou")
+    pou = _one(pous, "pou")
+    _require(pou.get("pouType") == "program", "expected a single program POU")
+    _only(pou, "interface", "body")
+    body = _one(pou, "body")
+    _only(body, "LD")
+    return root, pou, _one(body, "LD")
+
+
+def _task(root, name, cycle_ms):
+    """Preserve one periodic task. Only absent configurations get SDK names."""
+    instances = _one(root, "instances", optional=True)
+    settings = _LOCAL_TASK
+    task_ms = None
+    if instances is not None:
+        _only(instances, "configurations")
+        configs = _one(instances, "configurations", optional=True)
+        if configs is not None and len(configs):
+            _only(configs, "configuration")
+            config = _one(configs, "configuration")
+            _only(config, "resource")
+            resource = _one(config, "resource")
+            _only(resource, "task")
+            task = _one(resource, "task")
+            _only(task, "pouInstance")
+            instance = _one(task, "pouInstance")
+            _only(instance)
+            _require(instance.get("typeName", "").upper() == name.upper(), "task POU binding mismatch")
+            _require("single" not in task.attrib, "triggered tasks are unsupported")
+            priority = _id(task.get("priority", "0"))
+            _require(priority <= 65535, "invalid task priority")
+            task_ms = _time_ms(task.get("interval", ""))
+            settings = (*(_name(item.get("name")) for item in (config, resource, task, instance)), priority)
+    _require(cycle_ms is None or type(cycle_ms) is int, "cycle_ms must be an integer")
+    _require(cycle_ms is None or task_ms is None or cycle_ms == task_ms, "cycle_ms conflicts with XML task")
+    ms = cycle_ms if cycle_ms is not None else task_ms if task_ms is not None else 20
+    _require(1 <= ms <= 1000, "scan period must be in 1..1000 ms")
+    return settings, ms, task_ms is None
+
+
+@dataclass(frozen=True)
+class _Field:
+    name: str
+    scope: str
+    kind: str
+    initial: str | None = None
+
+
+def _fields(interface):
+    fields = {}
+    _only(interface, *_SCOPES)
+    for group in interface:
+        _only(group, "variable")
+        for flag in ("retain", "constant", "persistent"):
+            _require(not _bool(group.get(flag, "false")), f"unsupported {flag} declaration")
+        for item in group:
+            _only(item, "type", "initialValue")
+            _require(not set(item.attrib) - {"name", "globalId"}, "located or modified variable unsupported")
+            name = _name(item.get("name"))
+            _require(name.upper() not in fields, f"duplicate IEC variable {name}")
+            typ = _one(item, "type")
+            _require(len(typ) == 1 and not len(typ[0]), f"invalid type for {name}")
+            kind = typ[0].tag
+            if kind == "derived":
+                kind = typ[0].get("name", "").upper()
+                _require(kind in _OUTPUTS and group.tag == "localVars", "unsupported local block type")
+            else:
+                _require(kind in _SCALARS, f"unsupported variable type {kind}")
+            value = _one(item, "initialValue", optional=True)
+            initial = None
+            if value is not None:
+                _require(kind in _SCALARS, "block initializers unsupported")
+                _only(value, "simpleValue")
+                initial = _literal(_one(value, "simpleValue").get("value"), kind)
+            fields[name.upper()] = _Field(name, _SCOPES[group.tag], kind, initial)
+    _require(1 <= len(fields) <= 4096, "expected 1..4096 variables")
+    return fields
+
+
+def _refs(node):
+    refs = []
+    points = node.findall("connectionPointIn")
+    _require(points and (node.tag == "rightPowerRail" or len(points) == 1),
+             f"missing or duplicate connectionPointIn on {node.tag}")
+    for point in points:
+        _only(point, "connection")
+        _require(len(point), f"disconnected {node.tag}")
+        for connection in point:
+            _only(connection)
+            pin = connection.get("formalParameter", "").upper()
+            refs.append((_id(connection.get("refLocalId")), pin))
+    return refs
+
+
+def _modifier(node, *, edge=False, storage=False):
+    inverse = _bool(node.get("negated", "false"))
+    transition = node.get("edge", "none")
+    mode = node.get("storage", "none")
+    _require(transition == "none" or (edge and transition in ("rising", "falling")),
+             "unsupported LD edge")
+    _require(mode == "none" or (storage and mode in ("set", "reset")), "unsupported LD storage")
+    _require(sum((inverse, transition != "none", mode != "none")) <= 1,
+             "ambiguous combination of LD modifiers")
+    return inverse, transition, mode
+
+
+class _Graph:
+    """Resolve power by localId wires, never by screen proximity or tag text."""
+
+    def __init__(self, ld, fields):
+        self.fields = fields
+        self.nodes, self.links, self.order = {}, {}, {}
+        self.uses = Counter()
+        self.outputs, self.statements, self.called = {}, [], set()
+        self.generated = set()
+        self.size = 0
+        _require(1 <= len(ld) <= 8192, "expected 1..8192 LD elements")
+        _only(ld, *_NODES)
+        for node in ld:
+            key = _id(node.get("localId"))
+            _require(key not in self.nodes, "duplicate LD localId")
+            self.nodes[key] = node
+            order = _id(node.get("executionOrderId", "0"))
+            if "executionOrderId" in node.attrib:
+                self.order[key] = order
+            if node.tag == "block":
+                _only(node, "inputVariables", "outputVariables", "inOutVariables")
+                pins = _one(node, "inputVariables")
+                _only(pins, "variable")
+                links = [link for pin in pins for link in _refs(pin)]
+            elif node.tag in ("leftPowerRail", "inVariable"):
+                _only(node, "connectionPointOut", *(() if node.tag == "leftPowerRail" else ("expression",)))
+                links = []
+            else:
+                extra = {"contact": ("variable", "connectionPointOut"),
+                         "coil": ("variable", "connectionPointOut"), "outVariable": ("expression",),
+                         "rightPowerRail": ()}
+                _only(node, "connectionPointIn", *extra[node.tag])
+                links = _refs(node)
+            self.links[key] = links
+            self.uses.update(ref for ref, _ in links)
+        _require(not self.uses.keys() - self.nodes.keys(), "dangling LD connection")
+        _require(sum(self.uses.values()) <= 16384, "too many LD connections")
+        if not any(self.order.values()):
+            self.order.clear()  # Some tools emit zero on every element.
+
+    def _sequence(self):
+        sinks = [key for key, node in self.nodes.items() if node.tag in ("coil", "outVariable")]
+        _require(sinks and len(sinks) <= 512, "expected 1..512 LD assignments")
+        rails = []
+        for key, node in self.nodes.items():
+            if node.tag == "rightPowerRail":
+                for ref, pin in self.links[key]:
+                    _require(not pin and self.nodes[ref].tag == "coil", "right rail must reference coils")
+                    rails.append(ref)
+        _require(not rails or (len(set(rails)) == len(rails) and set(rails) == {
+            key for key in sinks if self.nodes[key].tag == "coil"}), "incomplete or duplicate right rail links")
+        operators = {k for k, n in self.nodes.items() if n.tag not in ("leftPowerRail", "rightPowerRail")}
+        _require(not self.order.keys() - operators, "execution order on a power rail is unsupported")
+        if self.order:
+            _require(set(self.order) in (operators, set(sinks)), "partial execution order")
+            _require(len(set(self.order.values())) == len(self.order), "duplicate LD execution order")
+            roots = sorted(self.order, key=self.order.get)
+        else:
+            # In the no-ID profile, right-rail references drive coil order.
+            # Non-coil sinks use document order; reject conflicting orders.
+            coil_order = [key for key in sinks if self.nodes[key].tag == "coil"]
+            _require(not rails or len(sinks) == len(rails) or rails == coil_order,
+                     "ambiguous coil and output ordering")
+            roots = rails if rails and len(sinks) == len(rails) else sinks
+        done, visiting, result = set(), set(), []
+
+        def visit(key, depth=0):
+            if key in done:
+                return
+            _require(depth <= 256 and key not in visiting, "cyclic or excessively deep LD connection graph")
+            visiting.add(key)
+            for ref, _ in self.links[key]:
+                _require(self.nodes[ref].tag not in ("coil", "outVariable", "rightPowerRail"),
+                         "unsupported LD connection from an output")
+                if key in self.order and ref in self.order:
+                    _require(self.order[ref] < self.order[key], "connection contradicts LD execution order")
+                visit(ref, depth + 1)
+            visiting.remove(key)
+            done.add(key)
+            result.append(key)
+
+        for key in roots:
+            visit(key)
+        _require(operators <= done and all(self.uses[key] for key in operators - set(sinks)),
+                 "orphan LD element")
+        _require(all(self.uses[k] for k, n in self.nodes.items() if n.tag == "leftPowerRail"),
+                 "unused left power rail")
+        return result, len(sinks)
+
+    def _field(self, name):
+        field = self.fields.get(name.upper())
+        _require(field is not None and name.upper() not in self.generated,
+                 f"undeclared LD operand {name!r}")
+        return field
+
+    def _temporary(self, key, kind, role):
+        candidate = f"Ld{role}{key}"
+        while candidate.upper() in self.fields:
+            candidate += "X"
+        self.fields[candidate.upper()] = _Field(candidate, "VAR", kind)
+        self.generated.add(candidate.upper())
+        return candidate
+
+    def _emit(self, statement):
+        self.size += len(statement) + 1
+        _require(self.size <= _MAX_SOURCE, "LD statement expansion limit exceeded")
+        self.statements.append(statement)
+
+    def _modified(self, key, node, text, kind, *, edge=False, storage=False):
+        inverse, transition, mode = _modifier(node, edge=edge, storage=storage)
+        if kind != "BOOL":
+            _require(not inverse and transition == mode == "none", "modifier requires a BOOL operand")
+        if transition != "none":
+            # Edge contacts sample the operand independently of incoming power.
+            # Edge coils sample the incoming rung. One instance per LD element
+            # runs exactly once per scan, even when the output fans out.
+            block = "R_TRIG" if transition == "rising" else "F_TRIG"
+            instance = self._temporary(key, block, "Edge")
+            self._emit(f"{instance}(CLK := {text});")
+            text = instance + ".Q"
+        elif inverse:
+            text = f"NOT {text}" if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9.]*", text) else f"NOT ({text})"
+        return text, mode
+
+    def _read(self, links, kind):
+        _require(links and (kind == "BOOL" or len(links) == 1),
+                 "only BOOL inputs accept multiple parallel sources")
+        terms = []
+        size = 0
+        for ref, pin in links:
+            outputs = self.outputs[ref]
+            if not pin and len(outputs) == 1:
+                pin = next(iter(outputs))
+            _require(pin in outputs, "missing or unknown output pin on LD connection")
+            term, actual = outputs[pin]
+            if actual is None:
+                term = _literal(term, kind)
+                self.outputs[ref][pin] = (term, kind)
+            else:
+                _require(actual == kind, f"LD type mismatch: {actual} feeding {kind}")
+            size += len(term) + 4
+            _require(size <= _MAX_SOURCE, "LD expression expansion limit exceeded")
+            terms.append(term)
+        return terms[0] if len(terms) == 1 else "(" + " OR ".join(terms) + ")"
+
+    def _block(self, key, node):
+        instance = self._field(_name(node.get("instanceName")))
+        kind = node.get("typeName", "").upper()
+        _require(kind in _OUTPUTS and instance.kind == kind, "unsupported or mismatched block instance")
+        _require(instance.name not in self.called, "duplicate call of the same block instance")
+        self.called.add(instance.name)
+        io = _one(node, "inOutVariables", optional=True)
+        _require(io is None or not len(io), "in-out block parameters unsupported")
+        inputs, outputs = {}, {}
+        for group, dest, allowed in (
+                ("inputVariables", inputs, BLOCK_PINS[kind].keys() - _OUTPUTS[kind]),
+                ("outputVariables", outputs, _OUTPUTS[kind])):
+            variables = _one(node, group)
+            _only(variables, "variable")
+            for variable in variables:
+                param = variable.get("formalParameter", "").upper()
+                _require(param in allowed and param not in dest, f"invalid or duplicate {kind} pin {param}")
+                pin_type = BLOCK_PINS[kind][param]
+                if dest is inputs:
+                    _only(variable, "connectionPointIn")
+                    text = self._read(_refs(variable), pin_type)
+                else:
+                    _only(variable, "connectionPointOut")
+                    text = f"{instance.name}.{param}"
+                text, _ = self._modified(key, variable, text, pin_type)
+                dest[param] = (text, pin_type)
+        _require(set(inputs) == BLOCK_PINS[kind].keys() - _OUTPUTS[kind] and outputs,
+                 f"{kind} requires all inputs and at least one output")
+        arguments = ", ".join(f"{pin} := {value}" for pin, (value, _) in inputs.items())
+        self._emit(f"{instance.name}({arguments});")
+        self.outputs[key] = outputs
+
+    def render(self):
+        sequence, count = self._sequence()
+        # A value read before another network writes may no longer be equal
+        # when consumed. Materialize these wires, plus shared subgraphs, once.
+        epoch, phase, save = 0, {}, set()
+        for key in sequence:
+            phase[key] = epoch
+            for ref, _ in self.links[key]:
+                if self.uses[ref] > 1 or phase[ref] != epoch:
+                    save.add(ref)
+            if self.nodes[key].tag in ("coil", "outVariable", "block"):
+                epoch += 1
+        for key in sequence:
+            node = self.nodes[key]
+            if node.tag == "block":
+                self._block(key, node)
+                continue
+            if node.tag == "leftPowerRail":
+                self.outputs[key] = {"": ("TRUE", "BOOL")}
+                continue
+            if node.tag == "inVariable":
+                operand = _text(node, "expression")
+                if operand.upper() in self.fields:
+                    field = self._field(operand)
+                    _require(field.kind in _SCALARS, "block instance is not a scalar")
+                    text, kind = field.name, field.kind
+                else:
+                    # Context types a literal such as 0. No arbitrary ST
+                    # expression from XML is inserted into the output.
+                    text, kind = operand, None
+                    _require(_modifier(node) == (False, "none", "none"),
+                             "modifiers on input literals unsupported")
+            elif node.tag == "contact":
+                field = self._field(_text(node, "variable"))
+                _require(field.kind == "BOOL", "LD contact requires BOOL")
+                kind = "BOOL"
+                upstream = self._read(self.links[key], kind)
+                term, _ = self._modified(key, node, field.name, kind, edge=True)
+                text = term if upstream == "TRUE" else f"{upstream} AND {term}"
+            else:
+                target = self._field(_text(node, "variable" if node.tag == "coil" else "expression"))
+                _require(target.scope != "VAR_INPUT" and target.kind in _SCALARS, "invalid LD write target")
+                _require(node.tag != "coil" or target.kind == "BOOL", "LD coil requires BOOL")
+                incoming = self._read(self.links[key], target.kind)
+                text, mode = self._modified(key, node, incoming, target.kind, edge=True, storage=True)
+                if mode == "none":
+                    self._emit(f"{target.name} := {text};")
+                else:
+                    literal = "TRUE" if mode == "set" else "FALSE"
+                    self._emit(f"IF {text} THEN\n    {target.name} := {literal};\nEND_IF;")
+                continue
+            if node.tag == "inVariable" and kind is not None:
+                text, _ = self._modified(key, node, text, kind)
+            if key in save and kind is not None:
+                wire = self._temporary(key, kind, "Wire")
+                self._emit(f"{wire} := {text};")
+                text = wire
+            self.outputs[key] = {"": (text, kind)}
+        return count
+
+
+def parse_ld(xml: str, *, program_name: str | None = None, cycle_ms: int | None = None) -> dict:
+    """Convert one PLCopen program into editable ST and an interface summary.
+
+    xml is decoded text, at most 8 MiB. program_name explicitly rebinds the POU
+    and its instance. Requesting MAIN also targets the local SDK task names
+    and priority, recording any adjustment in task_adapted and original_task.
+    cycle_ms must match a present task, defaulting to 20 ms for an
+    unconfigured project. Returns source, original and output names,
+    I/O and local type maps, assignment count, period and task_defaulted.
+    Raises ValueError for unsupported XML or semantics. Performs no external I/O.
+    """
+    root, pou, ld = _project(xml)
+    original = _name(pou.get("name"))
+    name = original if program_name is None else _name(program_name)
+    settings, period, missing = _task(root, original, cycle_ms)
+    local = program_name is not None and name.upper() == "MAIN"
+    config, resource, task, instance, priority = _LOCAL_TASK if local else settings
+    fields = _fields(_one(pou, "interface"))
+    _require(name.upper() not in fields, "POU name collides with a variable")
+    graph = _Graph(ld, fields)
+    count = graph.render()
+    lines = [f"(* PLCopen LD import. {period} ms scan, logical signals only, no RETAIN or physical mapping. *)",
+             f"PROGRAM {name}"]
+    result = {"name": name, "original_name": original, "cycle_ms": period,
+              "task_defaulted": missing, "networks": count,
+              "task_adapted": local and settings != _LOCAL_TASK,
+              "original_task": None if missing else dict(zip(
+                  ("configuration", "resource", "name", "instance", "priority"), settings),
+                  cycle_ms=period)}
+    for label, scope in (("inputs", "VAR_INPUT"), ("outputs", "VAR_OUTPUT"), ("locals", "VAR")):
+        members = [v for v in fields.values() if v.scope == scope]
+        result[label] = {v.name: v.kind for v in members}
+        if not members:
+            continue
+        lines.append(scope)
+        for field in members:
+            initial = "" if field.initial is None else " := " + field.initial
+            lines.append(f"    {field.name} : {field.kind}{initial};")
+        lines.append("END_VAR")
+    lines.extend(["", *graph.statements, "END_PROGRAM", "",
+                  f"CONFIGURATION {config}", f"RESOURCE {resource} ON PLC",
+                  f"    TASK {task} (INTERVAL := T#{period}ms, PRIORITY := {priority});",
+                  f"    PROGRAM {instance} WITH {task} : {name};",
+                  "END_RESOURCE", "END_CONFIGURATION", ""])
+    result["source"] = "\n".join(lines)
+    _require(len(result["source"]) <= _MAX_SOURCE, "generated ST exceeds 512 KiB")
+    return result
+
+
+def import_ld(xml: str, *, program_name: str | None = None, cycle_ms: int | None = None) -> str:
+    """Return a complete ST program and task from decoded PLCopen XML.
+
+    Arguments and ValueError conditions follow parse_ld. No file writes,
+    compiler, adapter, network or hardware access.
+    """
+    return parse_ld(xml, program_name=program_name, cycle_ms=cycle_ms)["source"]

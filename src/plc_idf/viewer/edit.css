@@ -1,0 +1,97 @@
+/* Split editor. One real textarea owns selection, IME and accessibility.
+   Its inert highlight layer and line rail share exactly the same metrics. */
+#studio {display:flex; flex-direction:column; min-height:0; flex:1; --line:23px; --split:41%}
+.toolbar,.panehead,.submitrow,#properties,.edit-tools {display:flex; align-items:center; gap:6px}
+.toolbar {padding:8px 12px; border-bottom:1px solid var(--border); min-height:48px; flex-wrap:wrap}
+#studio button {font-size:13px; padding:5px 9px; flex-shrink:0; gap:4px}
+#studio button.primary {background:var(--blue); color:white; border:1px solid var(--blue); padding-inline:15px}
+#studio button.primary:hover {background:#004993}
+#studio button:disabled {opacity:.48}
+.toolbar i {height:17px; border-right:1px solid var(--border); margin:0 5px}
+#modified {font-size:12px; color:var(--muted); padding-right:5px}
+#modified.dirty {color:var(--warn)}
+#verify {border:1px solid #9bb4ca; color:var(--blue)}
+#ednote {font-size:12px; line-height:1.55; background:#e0f6ef; color:var(--green); padding:5px 16px; white-space:pre-line; max-height:80px; overflow:auto; overflow-wrap:anywhere}
+#ednote.warn {background:#fff3da; color:#874400}
+#panes {display:grid; grid-template-columns:minmax(0,var(--split)) 6px minmax(0,1fr); min-height:0; flex:1}
+#divider {cursor:col-resize; background:#edf1f5; border-inline:1px solid var(--border); touch-action:none}
+#divider:hover,#divider.moving {background:#8ebbf0}
+#ldside,#stside {min-width:0; min-height:0; display:flex; flex-direction:column}
+.panehead {height:38px; padding:0 12px; flex:none; gap:9px; background:#f8fafc; border-bottom:1px solid var(--border); font-size:12px; color:var(--muted)}
+.panehead strong {font-weight:600; color:var(--ink); overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
+.panehead b {font:700 12px var(--mono); color:var(--blue); letter-spacing:.4px}
+#ldside .panehead b {color:var(--green)}
+#insert {color:var(--blue)}
+#position,#rungcount {font:12px var(--mono); white-space:nowrap}
+.editorwrap {position:relative; min-height:0; display:flex; flex:1; background:#fcfdff}
+#numbers,#draft,#highlight {font:13px/var(--line) var(--mono); white-space:pre; padding:10px 12px 50px; tab-size:4; margin:0; font-variant-ligatures:none; letter-spacing:0; border:0}
+#numbers {text-align:right; overflow:hidden; color:#8698a8; background:#f5f8fb; flex-shrink:0; min-width:44px; border-right:1px solid #e8edf2; padding-inline:8px; user-select:none}
+#numbers span {cursor:pointer; display:block}
+#numbers .active {color:var(--blue); font-weight:700}
+#inputwrap {position:relative; flex:1; min-width:0; overflow:hidden}
+#draft,#highlight {position:absolute; inset:0; width:100%; height:100%; resize:none; overflow:auto; scrollbar-width:thin; background:none; outline:0; white-space:pre}
+#highlight {pointer-events:none; color:#1d384d; overflow:hidden}
+#highlight .kw {color:#155fc4}
+#highlight .num {color:#a6470f}
+#highlight .com {color:#658578}
+#highlight>span {display:block; width:max-content; min-width:100%; height:var(--line)}
+#highlight .active {background:#e0edff; box-shadow:-12px 0 #e0edff,400px 0 #e0edff}
+#draft {color:transparent; caret-color:#085dba; -webkit-text-fill-color:transparent}
+#draft::selection {background:#4092fd40}
+#inputwrap:focus-within {box-shadow:inset 0 0 0 1px #a8cbf8}
+#draftgraph {min-height:0; flex:1; overflow:auto; scrollbar-width:thin; background:radial-gradient(#dae4eb .8px,transparent .9px) 0 0/16px 16px}
+#draftgraph .network {border-left:3px solid transparent; cursor:pointer; position:relative}
+#draftgraph .idx {flex-basis:45px; gap:4px}
+#draftgraph .idx[draggable=true] {cursor:grab}
+#draftgraph .idx small {color:#7f91a3; font-size:11px}
+#draftgraph .network.chosen {background-color:#e8f3ff9c; border-left-color:var(--blue)}
+#draftgraph .chosen .idx {background:#e1eeff; color:var(--blue)}
+#draftgraph .network.drop {outline:2px dashed var(--blue); outline-offset:-3px}
+#draftgraph .picked-contact text,#draftgraph [data-contact]:hover text,#draftgraph [data-pin]:hover text {fill:var(--blue);text-decoration:underline}
+#draftgraph .picked-contact .symbol {stroke:var(--blue);stroke-width:3}
+#draftgraph [data-contact],#draftgraph [data-pin],#draftgraph [data-coil] {cursor:pointer}
+#draftgraph .locked {background:#fbfcfe}
+#draftgraph .raw {font:12px/1.7 var(--mono); padding:12px 14px; max-height:160px; overflow:auto}
+#draftgraph .guard {padding:4px 10px; color:#5c6273; background:#f4f7fb; font:11px/1.6 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere}
+#draftgraph .drawing {min-width:0}
+#properties {gap:10px; padding:9px 13px; border-top:1px solid var(--border); background:#f8fafc; min-height:56px; flex-wrap:wrap; max-height:28%; overflow:auto}
+#properties .focus {font:600 13px var(--mono); overflow-wrap:anywhere; color:#154878}
+#properties .desc {font-size:12px; color:var(--muted)}
+.edit-tools {gap:5px; flex-wrap:wrap}
+#properties button {border:1px solid #cbd9e4; background:white; padding:4px 8px}
+#properties button:hover {color:var(--blue); border-color:var(--blue)}
+#properties [data-op=delete],#properties [data-op=remove] {color:#a54231}
+#editModal {max-height:88vh; padding:22px}
+#editModal label {display:grid; gap:6px; margin:16px 0; color:var(--muted); font-size:13px}
+#editModal input,#editModal select {border:1px solid #bacbd8; border-radius:5px; padding:9px; font:14px var(--mono); width:100%; color:var(--ink)}
+#editModal .submitrow {justify-content:flex-end}
+#cancel {background:#e9eff4; color:var(--ink)}
+#formerror {color:#9c4221; overflow-wrap:anywhere; font-size:13px}
+#editModal p {font-size:13px}
+@media(max-width:1100px){
+  body:has(#studio:not([hidden])) {--dock:222px}
+  #studio button {padding:4px 6px; font-size:12px}
+  #properties {gap:6px}
+  #numbers,#draft,#highlight {font-size:12px}
+  .toolbar {gap:3px}
+}
+@media(max-width:940px) {
+  #panes {grid-template-columns:minmax(0,1fr); grid-template-rows:42% minmax(0,1fr)}
+  #divider {display:none}
+  .panehead {height:31px; border-top:1px solid var(--border)}
+  #properties {min-height:36px; padding:5px 9px; max-height:85px}
+  #draftgraph .idx {flex-basis:36px}
+  .toolbar {min-height:36px; padding:4px 7px}
+  #modified {font-size:11px}
+}
+@media(max-width:760px) {
+  body:has(#studio:not([hidden])) aside {max-height:19vh; flex-basis:19vh}
+  body:has(#studio:not([hidden])) #timing,.toolbar i {display:none}
+  body:has(#studio:not([hidden])) .context {min-height:25px; padding-block:2px}
+  #studio button {font-size:11px; padding:3px 5px}
+  #studio button.primary {padding-inline:8px}
+  .toolbar .spacer {display:none}
+  nav {overflow-x:auto; min-height:37px}
+  nav button {padding-inline:4px}
+}
+@media(forced-colors:active){#highlight{display:none}#draft{color:CanvasText;-webkit-text-fill-color:CanvasText}}

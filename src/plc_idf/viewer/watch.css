@@ -180,3 +180,11 @@ dialog button:hover {background:#084587}
   main {flex-direction:row} aside {flex:0 0 230px} #signals {display:block}
   #scenario-box {width:220px} footer {min-height:45px} header {min-height:40px}
 }
+.event-row {display:grid; grid-template-columns:44px 65px 1fr; gap:12px; align-items:baseline; border-bottom:1px solid var(--border); padding:12px 15px; font:13px var(--mono)}
+.event-row>span {color:var(--muted); text-align:center}
+.event-row>button {color:var(--blue)}
+.event-row .badges {margin-top:6px}
+.event-row .value {max-width:100%; text-align:left}
+.event-note {padding:7px 16px; margin:0; color:var(--warn); background:#fff3da}
+nav {overflow-x:auto; scrollbar-width:thin}
+nav button {flex-shrink:0}

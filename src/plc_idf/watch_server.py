@@ -23,6 +23,10 @@ def _encode(value):
 def _page(data):
     assets = Path(__file__).with_name("viewer")
     template = (assets / "index.html").read_text(encoding="utf-8")
+    if data.get("editor"):
+        template = template.replace("<!--EDITOR-->", (assets / "edit.html").read_text(encoding="utf-8"))
+        template = template.replace("</style>", (assets / "edit.css").read_text(encoding="utf-8") + "</style>")
+        template = template.replace("/*JS*/", "/*JS*/\n" + (assets / "edit.js").read_text(encoding="utf-8"))
     # Substitute data last. Even a comment containing </script> must remain
     # inert ST text in both HTTP and standalone file views.
     return (template.replace("/*CSS*/", (assets / "watch.css").read_text(encoding="utf-8"))
@@ -89,7 +93,7 @@ class _LoopbackServer(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address
 
 
-def _server(port):
+def _server(port, *, editor=None):
     route = "/" + secrets.token_urlsafe(24) + "/"
 
     class View(BaseHTTPRequestHandler):
@@ -97,6 +101,10 @@ def _server(port):
 
         def log_message(self, *args):
             pass  # Do not write session URLs to the HTTP log.
+
+        if editor is not None:
+            def do_POST(self):
+                editor(self, route)
 
         def do_GET(self):
             if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":

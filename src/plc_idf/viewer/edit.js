@@ -1,0 +1,407 @@
+// The ST string is authoritative. Changes are pure server-side source edits
+// until an explicit, revision-checked save. An older response can never win
+// over a newer text edit, and only matching builds may color a draft.
+function createEditor() {
+  const input=$("draft"), graph=$("draftgraph"), props=$("properties");
+  const button=document.createElement("button");
+  button.dataset.tab="edit";
+  button.innerHTML='<svg viewBox="0 0 24 24"><path d="M4 4h7M4 4v16h16v-7M9 15l1-4L19 2l3 3-9 9z"/></svg>双向编辑';
+  document.querySelector("nav").prepend(button);
+  $("details").lastChild.textContent="采样信息";
+  $("filename").textContent=data.editor.name;
+  $("verify").hidden=!data.editor.verify;
+  document.title=data.project+" · PLC-IDF 双向编辑";
+  let model=null, parsed=null, saved="", revision="", pending, version=0;
+  let active=0, path=0, contactIndex=0, pin="", locked=false, busy=false;
+  let history=[], future=[], lastTyped=0, previous="", dragging=null, op=null;
+  const row=()=>model?.networks[active], atom=()=>row()?.paths[path]?.[contactIndex];
+  const synced=()=>model && parsed===input.value;
+  const changed=()=>input.value!==saved;
+  const same=()=>synced() && input.value===data.source && data.mode!=="offline";
+  const note=(message="",warn=false)=>{
+    $("ednote").textContent=message;
+    $("ednote").className=warn?"warn":"";
+    $("ednote").hidden=!message;
+  };
+  const problem=e=>note(e.message||String(e),true);
+  const call=async (action,fields={})=>{
+    const res=await fetch("draft",{method:"POST",headers:{"Content-Type":"application/json","X-PLC-IDF":"draft"},
+      body:JSON.stringify({action,...fields}),cache:"no-store"});
+    if (!res.headers.get("content-type")?.includes("application/json")) throw Error("编辑服务未响应，请先导出草稿。");
+    const answer=await res.json();
+    if (!res.ok) throw Error(answer.error || "无法完成操作");
+    return answer;
+  };
+  function state() {
+    $("modified").textContent=locked?"处理中…":changed()?"● 未保存":"已保存";
+    $("modified").classList.toggle("dirty",changed());
+    $("undo").disabled=locked || !history.length;
+    $("redo").disabled=locked || !future.length;
+    $("save").disabled=locked || !revision || !changed();
+    $("verify").disabled=locked || busy || !revision;
+    $("verify").textContent=busy?"验证中…":"验证草稿";
+    $("insert").disabled=locked || !synced() || !(row()?.can_insert || model?.can_insert);
+    $("import").disabled=$("reload").disabled=locked;
+    $("rungcount").textContent=synced()?model.networks.length+" 个网络":"";
+    if (tab==="edit") $("explanation").textContent=data.mode==="offline"?"离线编辑 · 当前未接入采样":
+      same()?"图文同源 · 数值为扫描末值 · 条件分支单独标注":"草稿与采样版本不同 · 左侧和监视页仍显示原版本";
+  }
+  function decorate() {
+    const kw=/\b(?:PROGRAM|END_PROGRAM|FUNCTION_BLOCK|END_FUNCTION_BLOCK|VAR|VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|END_VAR|IF|THEN|ELSIF|ELSE|END_IF|CASE|OF|END_CASE|NOT|AND|OR|XOR|MOD|TRUE|FALSE|CONFIGURATION|END_CONFIGURATION|RESOURCE|END_RESOURCE|TASK|WITH|ON|BOOL|TIME|REAL|DINT|INT|ARRAY|STRUCT|END_STRUCT)\b|(\b\d+(?:\.\d+)?\b)/gi;
+    let comments=false;
+    const pieces=input.value.split("\n");
+    const style=i=>synced() && row() && i>=row().line && i<=row().end_line?"active":"";
+    $("highlight").innerHTML=pieces.map((line,i)=>{
+      const com=comments || /^\s*(\(\*|\/\/)/.test(line);
+      if (line.includes("(*")) comments=true;
+      if (line.includes("*)")) comments=false;
+      return `<span class="${style(i+1)}">${com?'<span class="com">'+esc(line)+'</span>':esc(line).replace(kw,(v,n)=>'<span class="'+(n?"num":"kw")+'">'+v+'</span>')}</span>`;
+    }).join("");
+    $("numbers").innerHTML=pieces.map((_,i)=>`<span class="${style(i+1)}" data-line="${i+1}">${i+1}</span>`).join("");
+    syncScroll();
+  }
+  function syncScroll() {
+    $("highlight").scrollLeft=input.scrollLeft;
+    $("numbers").scrollTop=$("highlight").scrollTop=input.scrollTop;
+  }
+  function position() {
+    const before=input.value.slice(0,input.selectionStart), at=before.split("\n").length;
+    $("position").textContent="Ln "+at+" · Col "+(before.length-before.lastIndexOf("\n"));
+    return at;
+  }
+  function toSource(focus=false) {
+    if (!row()) return;
+    const n=row(), start=Array.from(input.value).slice(0,n.start).join("").length;
+    input.setSelectionRange(start,start);
+    if (focus) input.focus({preventScroll:true});
+    input.scrollTop=Math.max(0,(n.line-1)*23-input.clientHeight*.35);
+    input.scrollLeft=0;
+    position(); syncScroll();
+  }
+  function choose(id, fromSource=false, slot=null, pinName="") {
+    if (!synced() || !model.networks[id]) return;
+    active=id; path=slot?.path??0; contactIndex=slot?.contact??0; pin=pinName;
+    decorate(); controls(); paint(true,fromSource);
+    if (!fromSource) toSource();
+  }
+  function fromCursor() {
+    const at=position();
+    if (!synced()) return;
+    const index=model.networks.findIndex(n=>at>=n.line && at<=n.end_line);
+    if (index>=0 && index!==active) choose(index,true);
+  }
+  function controls() {
+    const n=row(), c=atom();
+    state();
+    if (!synced() || !n) {props.textContent="可直接编辑 ST，也可导入 PLCopen LD 文件。";return;}
+    const tools=[];
+    function add(id,caption,when=true) {
+      if (when) tools.push(`<button data-op="${id}">${caption}</button>`);
+    }
+    let name="网络 "+pad(active+1)+" · "+(pin?n.target+"."+pin:c?c.variable:n.target||"ST");
+    if (n.editable) {
+      if (c && !pin) {
+        add("toggle",c.negated?"转常开":"转常闭");
+        add("replace","替换"); add("series","＋ 串联"); add("parallel","＋ 并联");
+        add("remove","删触点",n.paths.flat().length>1);
+      }
+      if (n.kind==="block") add("pin","编辑引脚");
+      else {
+        add("target","改目标");
+        add("rhs","表达式");
+        add("coil",n.kind==="set"?"改复位":n.kind==="reset"?"改置位":"置位 / 复位",n.kind!=="move");
+      }
+      add("guard",n.guard?"修改分支条件":"＋ 条件");
+      add("up","上移",n.can_up); add("down","下移",n.can_down);
+      add("delete","删除网络",n.can_delete);
+    }
+    add("locate","定位 ST");
+    props.innerHTML=`<span class="focus">${esc(name)}</span><div class="edit-tools">${tools.join("")}</div>`+
+      (n.editable?"":'<span class="desc">此语句保留 ST，请在源码中修改。</span>');
+  }
+  function paint(visible,locate=false) {
+    $("studio").hidden=!visible;
+    if (!visible || dragging) return;
+    state();
+    if (!synced()) {
+      graph.innerHTML='<p class="empty">正在同步 ST…</p>'; props.textContent="";return;
+    }
+    if (locate && selected) {
+      const match=model.networks.find(n=>n.target===selected || n.paths.flat().some(c=>c.variable===selected) ||
+        (n.target && related(selected,n.target)));
+      if (match && active!==match.id) {active=match.id; path=contactIndex=0;pin="";decorate();controls();toSource();}
+    }
+    const old=[...graph.querySelectorAll(".drawing")].map(el=>el.scrollLeft);
+    const baseline=values, status=hasSample;
+    if (!same()) { values={}; hasSample=false; }
+    try {
+      graph.innerHTML=model.networks.map((n,i)=>{
+        const marker=n.conditional?`<div class="guard">${n.guard?"条件  "+esc(n.guard):"ELSE"} · 分支内逻辑</div>`:"";
+        // This view edits the RHS or direct branch only. Omitted upstream
+        // branches must never look like an unconditional conducting path.
+        const original=hasSample;
+        if (n.conditional && !n.supply_paths) hasSample=false;
+        const svg=drawing(n,graph.clientWidth-50);
+        hasSample=original;
+        return `<div class="network ${i===active?"chosen":""} ${n.editable?"":"locked"}" data-id="${i}">
+          <div class="idx" draggable="${n.can_up||n.can_down}" title="拖动编号调整同级网络"><b>${pad(i+1)}</b><small>L${n.line}</small></div>
+          <div class="drawing">${marker}${svg}</div></div>`;
+      }).join("") || '<p class="empty">'+esc(model.warnings.join(" ")||"还没有网络，点击「＋ 网络」添加。")+'</p>';
+    } finally { values=baseline; hasSample=status; }
+    graph.querySelectorAll(".drawing").forEach((el,i)=>{if(old[i]) el.scrollLeft=old[i];});
+    const picked=graph.querySelector(".chosen");
+    if (picked) {
+      if (pin) [...picked.querySelectorAll("[data-pin]")].find(el=>el.dataset.pin===pin)?.classList.add("picked-contact");
+      else picked.querySelector(`[data-path="${path}"][data-contact="${contactIndex}"]`)?.classList.add("picked-contact");
+      if (locate) picked.scrollIntoView({block:"nearest",inline:"nearest"});
+    }
+  }
+  function accept(answer, select=null) {
+    model=answer.model; parsed=answer.source;
+    active=Math.max(0,Math.min(select??active,model.networks.length-1));
+    path=contactIndex=0;pin=""; selected="";
+    decorate(); controls(); paint(tab==="edit",true);
+    if (select!==null) toSource(); else fromCursor();
+    if (model.warnings.length) note(model.warnings.slice(0,2).join(" "),true);
+  }
+  async function analyze() {
+    const v=++version;
+    try {
+      const result=await call("analyze",{source:input.value});
+      if (v===version) accept(result);
+    } catch(e) {if (v===version) {graph.textContent="";problem(e);}}
+  }
+  function remember(old) {
+    history.push(old);
+    if (history.length>80) history.shift();
+    future=[]; lastTyped=0;
+  }
+  function draft(next,answer=null,id=null,parse=true) {
+    clearTimeout(pending); ++version; note();
+    input.value=previous=next;
+    if (answer) accept(answer,id);
+    else {parsed=null; decorate(); state(); paint(tab==="edit"); if (parse) analyze();}
+  }
+  function undo(forward=false) {
+    if (locked) return;
+    const [from,to]=forward?[future,history]:[history,future];
+    if (!from.length) return;
+    to.push(input.value); lastTyped=0; draft(from.pop());
+  }
+  async function change(edit) {
+    if (!synced() || locked) return;
+    const v=++version;
+    const where=edit.op==="insert"?active+(row()?1:0):edit.op==="up"?active-1:edit.op==="down"?active+1:edit.to??active;
+    locked=true; input.readOnly=true; state();
+    try {
+      const answer=await call("change",{source:input.value,edit:{network:row()?.id??-1,path,contact:contactIndex,
+        source_sha256:model.source_sha256,...edit}});
+      if (v!==version) return;
+      remember(input.value); draft(answer.source,answer,where);
+      $("editModal").close();
+    } catch(e) {
+      if ($("editModal").open) $("formerror").textContent=e.message;
+      else problem(e);
+    } finally {locked=false;input.readOnly=false;state();}
+  }
+
+  function field(label,id,value,options=[]) {
+    return `<label>${esc(label)}<input id="${id}" required value="${esc(value||"")}" list="${id}list" autocomplete="off"></label>
+      <datalist id="${id}list">${options.map(s=>`<option value="${esc(s)}"></option>`).join("")}</datalist>`;
+  }
+  function select(label,id,items,current) {
+    return `<label>${label}<select id="${id}">${items.map(([k,caption])=>
+      `<option value="${esc(k)}" ${k===current?"selected":""}>${esc(caption)}</option>`).join("")}</select></label>`;
+  }
+  function edit(id) {
+    if (locked || !synced()) return;
+    const n=row(), c=atom();
+    if (id==="locate") {toSource(true);return;}
+    if (["toggle","up","down","remove","delete"].includes(id)) return change({op:id});
+    if (id==="coil" && n.kind!=="coil") return change({op:id,value:n.kind==="set"?"reset":"set"});
+    op=id;
+    const names=Object.keys(model.types);
+    const bits=[...names.filter(name=>model.types[name]==="BOOL"),...keys.filter(k=>types.get(k)==="BOOL")];
+    const titles={target:"修改赋值目标",rhs:"修改赋值表达式",guard:"编辑分支条件",pin:"编辑功能块引脚",
+      replace:"替换触点",series:"串联触点",parallel:"并联支路",insert:"插入网络",coil:"转换为锁存线圈"};
+    $("modalTitle").textContent=titles[id];
+    let form="";
+    if (id==="insert") {
+      form=select("网络类型","kind",[["coil","普通线圈"],["set","置位 S"],["reset","复位 R"],["move","运算赋值"],["raw","功能块调用或单条 ST"]])+
+        field("目标变量","dest","",model.writable)+field("导通条件或表达式","arg","",names)+
+        '<p>插入到所选网络之后，沿用所在分支。新变量请先在 ST 中声明。</p>';
+    } else if (id==="pin") {
+      const options=[...n.inputs,...n.results].map(k=>[k,(n.inputs.includes(k)?"输入  ":"输出  ")+k]);
+      form=select("引脚","pinname",options,pin)+field("变量或引脚参数","arg","",names);
+    } else if (id==="coil") {
+      form=select("锁存方式","arg",[["set","置位 S"],["reset","复位 R"]])+"<p>将原表达式作为条件，条件为假时保留原值。</p>";
+    } else {
+      const old={target:n.target,rhs:n.rhs,guard:n.guard,replace:c?(c.negated?"NOT ":"")+c.variable:""}[id];
+      form=field({target:"目标",rhs:"右侧表达式",guard:"BOOL 条件"}[id]||"触点变量或比较表达式","arg",old,
+        id==="target"?model.writable:id==="rhs"?names:[...new Set(bits)]);
+      if (id==="guard") form+="<p>修改 IF 或 ELSIF 会影响同一分支中的其他语句和后续分支。</p>";
+      if (["series","parallel","replace"].includes(id)) form+='<label><span><input type="checkbox" style="width:auto" id="invert"> 取反（常闭）</span></label>';
+    }
+    $("fields").innerHTML=form;
+    $("formerror").textContent="";
+    if (id==="pin") {
+      const update=()=>{const k=$("pinname").value;$("arg").value=n.pins[k]??n.outputs[k]??"";};
+      $("pinname").onchange=update;update();
+    }
+    if (id==="insert") $("kind").onchange=()=>{
+      const raw=$("kind").value==="raw";$("dest").disabled=raw;$("dest").parentNode.hidden=raw;
+      $("arg").parentNode.firstChild.textContent=raw?"单条 ST（含分号）":"导通条件或表达式";
+    };
+    $("editModal").showModal();
+    const focus=$("dest")||$("arg");focus.focus();focus.select?.();
+  }
+  $("editform").onsubmit=e=>{
+    e.preventDefault();
+    let value=$("arg").value.trim();
+    if ($("invert")?.checked) value="NOT ("+value+")";
+    if (op==="insert") {
+      const kind=$("kind").value, dest=$("dest").value.trim();
+      if (kind!=="raw") value=["set","reset"].includes(kind)?
+        `IF ${value} THEN ${dest} := ${kind==="set"?"TRUE":"FALSE"}; END_IF;`:`${dest} := ${value};`;
+    }
+    change({op,value,pin:$("pinname")?.value});
+  };
+  $("cancel").onclick=()=>$("editModal").close();
+  $("insert").onclick=()=>edit("insert");
+  props.onclick=e=>{const id=e.target.closest("[data-op]")?.dataset.op;if(id) edit(id);};
+  const slotOf=e=>{
+    const hit=e.target.closest("[data-contact]")?.dataset;
+    return hit?{path:Number(hit.path),contact:Number(hit.contact)}:null;
+  };
+  graph.onclick=e=>{
+    const id=e.target.closest("[data-id]")?.dataset.id;
+    if (id==null || locked || !synced()) return;
+    const pinName=e.target.closest("[data-pin]")?.dataset.pin;
+    choose(Number(id),false,slotOf(e),pinName);
+    if (pinName && row()?.editable) edit("pin");
+    else if (e.target.closest("[data-coil]") && row()?.editable) edit("target");
+  };
+  function dragBegin(e) {
+    const num=e.target.closest(".idx[draggable=true]"), symbol=e.target.closest(".point");
+    if (!synced() || (!num && !symbol)) return;
+    dragging=num?{network:Number(num.parentElement.dataset.id)}:{key:symbol.dataset.key};
+    e.dataTransfer.effectAllowed=num?"move":"copy";
+    e.dataTransfer.setData("text/plain",dragging.key??String(dragging.network));
+  }
+  graph.ondragstart=dragBegin;
+  $("signals").ondragstart=dragBegin;
+  const undrop=()=>graph.querySelectorAll(".drop").forEach(x=>x.classList.remove("drop"));
+  graph.ondragover=e=>{
+    if (!dragging) return;
+    e.preventDefault();undrop();e.target.closest(".network")?.classList.add("drop");
+    e.dataTransfer.dropEffect=dragging.key?"copy":"move";
+  };
+  graph.ondrop=e=>{
+    e.preventDefault(); const from=dragging;dragging=null;undrop();
+    const to=e.target.closest("[data-id]")?.dataset.id;
+    if (!from || to==null) return;
+    if (!from.key) {if (from.network!==Number(to)) change({network:from.network,op:"move",to:Number(to)});return;}
+    const slot=slotOf(e), coil=e.target.closest("[data-coil]"), pin=e.target.closest("[data-pin]")?.dataset.pin;
+    choose(Number(to),false,slot,pin);
+    const action=pin?"pin":coil?"target":slot?"replace":e.shiftKey?"parallel":atom()?"series":"rhs";
+    change({op:action,value:from.key,pin});
+  };
+  document.addEventListener("dragend",()=>{dragging=null;undrop();});
+  input.onscroll=syncScroll;
+  input.oninput=()=>{
+    if (Date.now()-lastTyped>600 || future.length) remember(previous);
+    lastTyped=Date.now(); previous=input.value;
+    ++version;parsed=null;clearTimeout(pending);
+    note();decorate();position();paint(true);pending=setTimeout(analyze,165);
+  };
+  input.onclick=input.onkeyup=fromCursor;
+  input.onkeydown=e=>{
+    if(e.key==="Tab") {
+      e.preventDefault();input.setRangeText("    ",input.selectionStart,input.selectionEnd,"end");input.oninput();
+    }
+  };
+  $("numbers").onclick=e=>{
+    const n=Number(e.target.dataset.line);
+    if(n) {
+      const start=input.value.split("\n").slice(0,n-1).join("\n").length+(n===1?0:1);
+      input.setSelectionRange(start,start);input.focus();fromCursor();
+    }
+  };
+  $("undo").onclick=()=>undo(); $("redo").onclick=()=>undo(true);
+  document.addEventListener("keydown",e=>{
+    if (tab!=="edit" || $("editModal").open || !(e.metaKey||e.ctrlKey)) return;
+    const k=e.key.toLowerCase();
+    if (k==="s") {e.preventDefault();$("save").click();}
+    if (k==="z" || k==="y") {e.preventDefault();undo(k==="y"||e.shiftKey);}
+  });
+  window.addEventListener("beforeunload",e=>{if(changed()){e.preventDefault();e.returnValue=true;}});
+  $("save").onclick=async ()=>{
+    const source=input.value;
+    locked=true;input.readOnly=true;state();
+    try {
+      const result=await call("save",{source,revision});
+      revision=result.revision;saved=source;
+      note("已保存工程 ST · 未下装，现有运行不受影响。");
+    } catch(e) {problem(e);} finally {locked=false;input.readOnly=false;state();}
+  };
+  async function load() {
+    if (changed() && !confirm("重新载入会放弃当前草稿，继续吗？")) return;
+    locked=true;input.readOnly=true;state();
+    try {
+      const result=await call("read");
+      saved=result.source;revision=result.revision; history=[];future=[];
+      draft(saved,null,null,false);await analyze();
+      if (row()) toSource();
+    } catch(e) {problem(e);} finally {locked=false;input.readOnly=!revision;state();}
+  }
+  $("reload").onclick=load;
+  $("download").onclick=()=>{
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(new Blob([input.value],{type:"text/plain;charset=utf-8"}));
+    a.download=data.editor.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  };
+  $("import").onclick=()=>$("xml").click();
+  $("xml").onchange=async e=>{
+    const file=e.target.files[0];e.target.value="";
+    if (!file) return;
+    if (file.size>4*1024*1024) return note("XML 文件上限为 4 MiB",true);
+    try {
+      const result=await call("import",{xml:await file.text()});
+      if (!confirm(`导入 ${result.networks} 个网络到当前草稿？任务周期 ${result.cycle_ms} ms。工程的接口清单不会自动更改，可撤销。`)) return;
+      remember(input.value); active=0;draft(result.source);
+      note("已导入草稿。接口不同时请用 ladder import --new-project 创建独立工程。");
+    } catch(e) {problem(e);}
+  };
+  $("verify").onclick=async ()=>{
+    busy=true;state();const versionText=input.value;
+    note("正在临时目录编译草稿并回放工程场景…");
+    try {
+      const answer=await call("verify",{source:versionText});
+      if (input.value!==versionText) return note("草稿已变动，未采用旧版验证结果。",true);
+      pause(); Object.assign(data,answer.view);
+      groups[2][2]=data.watch_types||{};
+      types.clear(); for(const [,,map] of groups) for(const [k,t] of Object.entries(map)) types.set(k.toUpperCase(),t);
+      keys.splice(0,keys.length,...types.keys());
+      $("scenario").replaceChildren(...data.traces.map(t=>new Option(t.name)));
+      $("scenario").selectedIndex=Math.max(0,data.traces.findIndex(t=>!t.passed));
+      $("scenario").onchange({target:$("scenario")});
+      const s=answer.summary;
+      note(`草稿回放 · ${s.passed}/${s.scenarios} 个场景通过 · ${s.assertions_passed}/${s.assertions} 条断言通过 · 未写入工程`,!!s.failed);
+    } catch(e) {problem(e);} finally {busy=false;state();}
+  };
+  const divider=$("divider");
+  function resize(x) {
+    const rect=$("panes").getBoundingClientRect();
+    const pct=Math.max(23,Math.min(72,100*(x-rect.left)/rect.width));
+    $("studio").style.setProperty("--split",pct+"%");
+    paint(true);
+  }
+  divider.onpointerdown=e=>{divider.setPointerCapture(e.pointerId);divider.classList.add("moving");};
+  divider.onpointermove=e=>{if(divider.hasPointerCapture(e.pointerId)) resize(e.clientX);};
+  divider.onlostpointercapture=()=>divider.classList.remove("moving");
+  divider.onkeydown=e=>{
+    if (["ArrowLeft","ArrowRight"].includes(e.key)) resize(divider.getBoundingClientRect().left+(e.key==="ArrowRight"?30:-30));
+  };
+  load();
+  return {paint};
+}

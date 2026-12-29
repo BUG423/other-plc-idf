@@ -1,0 +1,36 @@
+<div id="studio" hidden>
+  <div class="toolbar">
+    <button id="undo" title="撤销 ⌘/Ctrl Z" aria-label="撤销"><svg viewBox="0 0 24 24"><path d="m9 5-6 6 6 6M3 11h10q8 0 8 8"/></svg></button>
+    <button id="redo" title="重做 ⌘/Ctrl Shift Z" aria-label="重做"><svg viewBox="0 0 24 24"><path d="m15 5 6 6-6 6m6-6H11q-8 0-8 8"/></svg></button>
+    <i></i>
+    <button id="import">导入 LD</button><input id="xml" type="file" accept=".xml,.xmlplcopen" hidden>
+    <button id="download">导出 ST</button><button id="reload">重新载入</button>
+    <span class="spacer"></span><span id="modified"></span>
+    <button id="verify">验证草稿</button>
+    <button id="save" class="primary" title="保存到工程源文件 ⌘/Ctrl S">保存 ST</button>
+  </div>
+  <div id="ednote" role="status" hidden></div>
+  <div id="panes">
+    <div id="stside">
+      <div class="panehead"><b>ST</b><strong id="filename"></strong><span class="spacer"></span><span id="position"></span></div>
+      <div class="editorwrap">
+        <div id="numbers" aria-hidden="true"></div>
+        <div id="inputwrap"><pre id="highlight" aria-hidden="true"></pre><textarea id="draft" aria-label="编辑 ST 源码" wrap="off" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" readonly></textarea></div>
+      </div>
+    </div>
+    <div id="divider" role="separator" aria-label="调整编辑区宽度" aria-orientation="vertical" tabindex="0"></div>
+    <div id="ldside">
+      <div class="panehead"><b>LD</b><strong>梯形图</strong><span id="rungcount"></span><span class="spacer"></span><button id="insert">＋ 网络</button></div>
+      <div id="draftgraph" aria-label="编辑梯形图"></div>
+    </div>
+  </div>
+  <div id="properties"></div>
+  <dialog id="editModal">
+    <h2 id="modalTitle"></h2>
+    <form id="editform">
+      <div id="fields"></div>
+      <p id="formerror" role="alert"></p>
+      <div class="submitrow"><button type="button" id="cancel">取消</button><button type="submit" class="primary">应用到草稿</button></div>
+    </form>
+  </dialog>
+</div>

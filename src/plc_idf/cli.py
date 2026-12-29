@@ -65,6 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--manifest", metavar="FILE", help="Local build/release manifest or pointer")
         if name == "build":
             p.add_argument("--source", metavar="FILE", help="Explicit local ST source")
+            p.add_argument("--trace", action="store_true", help="Record statement events in the local runtime")
             p.add_argument("--build-dir", metavar="DIR")
             p.add_argument("--cycle-ms", type=int)
         if name in ("run", "monitor"):
@@ -86,24 +87,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path", nargs="?")
     common(p, local=True)
     p.add_argument("--scenarios")
+    p.add_argument("--trace", action="store_true", help="Record MAIN statement events during local replay")
     p.add_argument("--build-dir")
     p.add_argument("--report")
     p.add_argument("--timeout", type=float, default=5)
     p.set_defaults(handler=_cmd_verify)
-    p = commands.add_parser("watch", help="Read-only ST, ladder and signal timeline in a local browser")
-    common(p, local=True, project=True)
-    mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--run-id", help="Observe an existing local runtime")
-    mode.add_argument("--verify", action="store_true", help="Compile and replay local scenarios for viewing")
-    mode.add_argument("--replay", action="store_true", help="Read existing verification evidence")
-    mode.add_argument("--execute", action="store_true", help="Poll a trusted project adapter's monitor only")
-    p.add_argument("--options", type=Path, help="Project adapter JSON options file")
-    p.add_argument("--report", type=Path, help="Verification report for --replay")
-    p.add_argument("--output", type=Path, help="Create a new standalone replay HTML instead of serving")
-    p.add_argument("--port", type=int, default=0, help="Loopback HTTP port, 0 selects a free port")
-    p.add_argument("--sample-ms", type=int, default=250, help="Live observation interval in ms (100..10000)")
-    p.add_argument("--timeout", type=float, default=5, help="Per adapter call or scenario deadline in seconds")
-    p.set_defaults(handler=_cmd_watch)
+    for name, description in (("watch", "Read-only ST, ladder and timeline"),
+                              ("edit", "Edit ST and ladder together in a local browser")):
+        p = commands.add_parser(name, help=description)
+        p.add_argument("--trace", action="store_true", help="Record MAIN statement events with --verify")
+        common(p, local=True, project=True)
+        mode = p.add_mutually_exclusive_group()
+        mode.add_argument("--run-id", help="Observe an existing local runtime")
+        mode.add_argument("--verify", action="store_true", help="Compile and replay local scenarios for viewing")
+        mode.add_argument("--replay", action="store_true", help="Read existing verification evidence")
+        mode.add_argument("--execute", action="store_true", help="Poll a trusted project adapter's monitor only")
+        p.add_argument("--options", type=Path, help="Project adapter JSON options file")
+        p.add_argument("--report", type=Path, help="Verification report for --replay")
+        if name == "watch":
+            p.add_argument("--output", type=Path, help="Create a new standalone replay HTML instead of serving")
+        p.add_argument("--port", type=int, default=0, help="Loopback HTTP port, 0 selects a free port")
+        p.add_argument("--sample-ms", type=int, default=250, help="Live observation interval in ms (100..10000)")
+        p.add_argument("--timeout", type=float, default=5, help="Per adapter call or scenario deadline in seconds")
+        p.set_defaults(handler=_cmd_watch)
     p = commands.add_parser("clean", help="Preview or remove local open-linux build snapshots")
     common(p, local=True, project=True)
     p.add_argument("--build-dir", metavar="DIR")
@@ -113,8 +119,18 @@ def build_parser() -> argparse.ArgumentParser:
     p = commands.add_parser("model", help="Inspect an explicit SLX ZIP without MATLAB")
     configure_parser(p)
     p.set_defaults(handler=_cmd_model)
-    p = commands.add_parser("ladder", help="Export supported Boolean ST as graphical ladder")
-    action = p.add_subparsers(dest="ladder_action", required=True).add_parser("export")
+    p = commands.add_parser("ladder", help="Exchange supported ST and PLCopen LD")
+    actions = p.add_subparsers(dest="ladder_action", required=True)
+    action = actions.add_parser("import", help="Convert supported PLCopen LD XML to a new ST file or project")
+    action.add_argument("source", type=Path)
+    out = action.add_mutually_exclusive_group(required=True)
+    out.add_argument("--output", type=Path)
+    out.add_argument("--new-project", type=Path)
+    action.add_argument("--program-name")
+    action.add_argument("--cycle-ms", type=int)
+    common(action)
+    action.set_defaults(handler=_cmd_import)
+    action = actions.add_parser("export")
     action.add_argument("source", type=Path)
     action.add_argument("--output-dir", required=True, type=Path)
     action.add_argument("--program-name")
@@ -185,6 +201,8 @@ def _selected_project(args):
 def _cmd_operation(args, cfg=None):
     root, manifest, target = _selected_project(args)
     if manifest is not None and manifest.get("schema_version") == 3:
+        if getattr(args, "trace", False):
+            raise ValueError("--trace requires a local open-linux build")
         from .project_adapter import load_project, perform
         options = {} if args.options is None else json.loads(args.options.read_text(encoding="utf-8"))
         if type(options) is not dict:
@@ -223,8 +241,10 @@ def _cmd_operation(args, cfg=None):
         if not args.execute:
             return _emit(args, {"ok": True, "status": "preview", "executed": False,
                          "device_access": False, "source": str(source), "build_dir": str(build),
-                         "cycle_ms": cycle, "signals": signals, "profile": profile.as_dict()}, target=target)
+                         "cycle_ms": cycle, "trace": args.trace, "signals": signals, "profile": profile.as_dict()}, target=target)
         options = {"cycle_ms": cycle}
+        if args.trace:
+            options["trace"] = True
         if signals is not None:
             options["signals"] = signals
         result = backend.build(source, build, **options)
@@ -299,7 +319,7 @@ def _cmd_verify(args, cfg=None):
     root = path.parent if path.is_file() else path
     return _emit(args, verify_project(path, _open_backend(args), scenarios_path=args.scenarios,
                  build_dir=args.build_dir, report_path=args.report or root / ".plcidf" / "verification.json",
-                 timeout_s=args.timeout), target="open-linux")
+                 timeout_s=args.timeout, trace=args.trace), target="open-linux")
 
 
 def _cmd_clean(args, cfg=None):
@@ -324,10 +344,15 @@ def _cmd_watch(args, cfg=None):
     from .watch import watch_project
     root, manifest, target = _selected_project(args)
     if manifest is None:
-        raise ValueError("watch requires a project with plcidf.json")
+        raise ValueError(f"{args.command} requires a project with plcidf.json")
     backend = _open_backend(args) if manifest["schema_version"] == 2 else None
     result = watch_project(root, manifest, backend, args)
     return result if isinstance(result, int) else _emit(args, result, target=target)
+
+
+def _cmd_import(args, cfg=None):
+    from .editor import import_file
+    return _emit(args, import_file(args))
 
 
 def _cmd_ladder(args, cfg=None):
