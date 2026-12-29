@@ -104,6 +104,8 @@ def build_parser() -> argparse.ArgumentParser:
     action.add_argument("source", type=Path)
     action.add_argument("--output-dir", required=True, type=Path)
     action.add_argument("--program-name")
+    action.add_argument("--extended", action="store_true",
+                        help="Ordered Boolean networks, XOR, self-hold and conditional set/reset")
     common(action)
     action.set_defaults(handler=_cmd_ladder)
     return parser
@@ -306,7 +308,8 @@ def _cmd_model(args, cfg=None):
 
 def _cmd_ladder(args, cfg=None):
     from .ladder import export_files
-    result = export_files(args.source, args.output_dir, program_name=args.program_name)
+    result = export_files(args.source, args.output_dir, program_name=args.program_name,
+                          extended=args.extended)
     result.setdefault("ok", True)
     return _emit(args, result)
 
