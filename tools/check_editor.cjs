@@ -20,11 +20,14 @@ const cli = process.env.PLCIDF_CLI || "plcidf";
 const env = { ...process.env };
 delete env.PLCIDF_OPEN_LINUX_STATE;
 
-async function session(browser, root, mode, check) {
-  const proc = spawn(cli, ["-C", root, "edit", mode, "--trace", "--sample-ms", "100", "--json"],
+async function session(browser, root, mode, check, command="edit") {
+  const args=command==="dev"?[command,mode]:[command,mode,"--trace"];
+  const proc = spawn(cli, ["-C", root, ...args, "--sample-ms", "100", "--json"],
     { env, stdio: ["ignore", "pipe", "inherit"] });
   const lines = createInterface({ input: proc.stdout });
-  const timeout = setTimeout(() => proc.kill("SIGINT"), 120000);
+  // Bound even a session doing multiple independent compilations. The
+  // runtime's sample expiry and device timeouts are unchanged.
+  const timeout = setTimeout(() => proc.kill("SIGINT"), 240000);
   const context = await browser.newContext({ viewport: { width: 1540, height: 960 } });
   const errors = [];
   context.on("page", page => {
@@ -85,6 +88,16 @@ async function checkPanel(page) {
   assert.equal(await page.locator("#signals .point").count(),all);
 }
 
+// Subscribe before clicking. Keep both promises attached even if a slow
+// export or a disabled button times out, so the session can still clean up.
+async function downloadGraph(page) {
+  const [file]=await Promise.all([
+    page.waitForEvent("download",{timeout:30000}),
+    page.click("#xmlout",{timeout:30000}),
+  ]);
+  return file.path();
+}
+
 async function checkDraft(page, sourceFile) {
   const source = readFileSync(sourceFile, "utf8");
   await checkPanel(page);
@@ -93,9 +106,7 @@ async function checkDraft(page, sourceFile) {
   const draft = page.locator("#draft");
   const ready = () => rung.locator("[data-contact]").first().waitFor({ state: "attached" });
   const line = page.locator("#linewatch");
-  const download = page.waitForEvent("download");
-  await page.click("#xmlout");
-  const xml = readFileSync(await (await download).path(),"utf8");
+  const xml = readFileSync(await downloadGraph(page),"utf8");
   assert(xml.includes('typeName="TON"') && xml.includes('typeName="R_TRIG"'));
   await page.click("#compare");
   await page.waitForFunction(() => document.getElementById("ednote").textContent.includes("所测接口值一致"), null, {timeout:60000});
@@ -162,16 +173,12 @@ async function checkControl(page) {
   const source = await draft.inputValue();
   const row = page.locator('#draftgraph [data-id="11"]');
   assert.equal(await page.inputValue("#ldFormat"),"plcopen");
-  const plcFile=page.waitForEvent("download");
-  await page.click("#xmlout");
-  const file=await (await plcFile).path();
+  const file=await downloadGraph(page);
   const exchange=readFileSync(file,"utf8");
   for (const tag of ["<array", "<jump", "<return", "<label"]) assert(exchange.includes(tag));
   assert(!exchange.includes("<ST") && !exchange.includes("addData"));
   await page.selectOption("#ldFormat","structured");
-  const download=page.waitForEvent("download");
-  await page.click("#xmlout");
-  const path=await (await download).path();
+  const path=await downloadGraph(page);
   const graph=JSON.parse(readFileSync(path,"utf8"));
   assert.equal(graph.schema,"plcidf.structured-ld.v1");
   await page.selectOption("#ldFormat","plcopen");
@@ -269,7 +276,11 @@ async function checkControl(page) {
   await page.click("#xmlReset");
   await page.click("#xmlMode");
   assert.equal(await xml.inputValue(),original);
-  await xml.fill(original.replace("<expression>3000</expression>","<expression>2999</expression>"));
+  assert.equal(await xml.isEditable(),true);
+  assert.equal(await xml.isVisible(),true);
+  // This expanded ladder document exceeds 100 KiB. Allow the browser to
+  // lay out the text under compiler load, then check both downstream views.
+  await xml.fill(original.replace("<expression>3000</expression>","<expression>2999</expression>"),{timeout:30000});
   await page.waitForFunction(()=>document.getElementById("draft").value.includes("2999"));
   assert.match(await row.innerText(), /1 TO 3 DO/);
   const pin=page.locator('#draftgraph [data-id="1"] [data-call="1"][data-port="1"]');
@@ -516,6 +527,16 @@ async function checkLive(page, receipt) {
   await page.click("#changedOnly");
   // A delayed fetch must not keep an old frame looking live. A drag normally
   // freezes the DOM but may never prevent removal of unverified observations.
+  // Start with a fresh frame. Capture the synchronous drag label in the same
+  // browser task, before a delayed automation round trip can expire it.
+  const drag=await page.waitForFunction(()=>{
+    const el=document.querySelector('.point[data-key="COUNTER"]');
+    const status=document.getElementById("status");
+    if (!status.classList.contains("running") || !el?.querySelector(".previous")) return false;
+    el.dispatchEvent(new DragEvent("dragstart",{bubbles:true,dataTransfer:new DataTransfer()}));
+    return status.textContent;
+  });
+  assert.match(await drag.jsonValue(),/拖动中/);
   let resume;
   const hold=new Promise(resolve=>{resume=resolve;});
   const pending=page.waitForRequest("**/sample");
@@ -525,9 +546,6 @@ async function checkLive(page, receipt) {
     await route.fulfill({response});
   },{times:1});
   await pending;
-  await page.locator('.point[data-key="COUNTER"]').evaluate(el=>
-    el.dispatchEvent(new DragEvent("dragstart",{bubbles:true,dataTransfer:new DataTransfer()})));
-  assert.match(await page.locator("#status").innerText(),/拖动中/);
   await page.waitForFunction(()=>document.getElementById("status").textContent.includes("数据过期"));
   assert.equal(await page.innerText("#changedOnly"),"只看变化 —");
   assert.equal(await page.locator("#signals .previous").count(),0);
@@ -545,6 +563,31 @@ async function checkLive(page, receipt) {
   assert.equal(await page.innerText("#total"),"有值 2/2");
   await page.click("#clearBase");
   assert.equal(await page.locator("#signals .previous").count(),0);
+}
+
+// A device project can replay portable ST in memory before adapter setup.
+// The page must keep this provenance after verifying an edited draft too.
+async function checkMemoryPreview(page, receipt) {
+  assert.equal(receipt.application_target,"demo-controller");
+  assert.equal(receipt.adapter_executed,false);
+  assert.equal(receipt.memory_only,true);
+  assert.equal(receipt.summary.assertions_passed,10);
+  const origin="本机模拟 · demo-controller 未连接";
+  assert.equal(await page.innerText("#origin"),origin);
+  assert.equal(await page.innerText("#total"),"有值 4/4");
+  await page.click("#next");
+  const output='.point[data-key="VALUE_OUT"] .value';
+  assert.equal(await page.innerText(output),"12");
+  const draft=page.locator("#draft");
+  await draft.fill((await draft.inputValue()).replace("VALUE_OUT := VALUE_IN;", "VALUE_OUT := 0;"));
+  await page.waitForFunction(()=>document.body.dataset.binding==="different");
+  assert.equal(await page.innerText(output),"12");
+  await page.click("#verify");
+  await page.waitForFunction(()=>document.getElementById("scenario-state").textContent==="失败"
+    && document.body.dataset.binding==="matched",null,{timeout:60000});
+  assert.equal(await page.innerText("#origin"),origin);
+  await page.click("#next");
+  assert.equal(await page.innerText(output),"0");
 }
 
 (async () => {
@@ -611,7 +654,10 @@ END_FUNCTION_BLOCK
         await session(browser,dir,"--live",checkInstances);
       }
     }
-    console.log("ST, LD, XML, typed calls, writable pins, recursion, jump targets, scenarios, I/O coverage, draft identity, mobile layout, live restart and stale tabs passed");
+    const device=join(root,"device");
+    execFileSync(cli, ["init",device,"--target","demo-controller","--json"],{env,timeout:30000});
+    await session(browser,device,"--verify",checkMemoryPreview,"dev");
+    console.log("ST, LD, XML, typed calls, writable pins, recursion, jump targets, scenarios, I/O coverage, draft identity, mobile layout, live restart, stale tabs and isolated device replay passed");
   } finally {
     await browser.close();
     rmSync(root, { recursive: true, force: true });

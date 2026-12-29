@@ -195,6 +195,13 @@ def _open_backend(args):
     return OpenLinuxBackend(toolchain_dir=toolchain, state_dir=state)
 
 
+def _exit_code(report):
+    """Keep compiler deadline failures distinguishable for automation."""
+    if report.get("ok") is True:
+        return 0
+    return 124 if report.get("error_code") == "E_TIMEOUT" else 1
+
+
 def _emit(args, result, *, target=None):
     report = dict(result)
     report.setdefault("schema_version", 3)
@@ -202,7 +209,7 @@ def _emit(args, result, *, target=None):
     if target is not None:
         report.setdefault("target", target)
     print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
-    return 0 if report.get("ok") is True else 1
+    return _exit_code(report)
 
 
 def _cmd_new(args, cfg=None):
@@ -350,7 +357,7 @@ def _cmd_deploy(args, cfg=None):
         print("  run_id   " + deployment["run_id"])
     if result.get("error"):
         print(f"  {result['status']} · {result['error']}")
-    return 0 if result["ok"] else 1
+    return _exit_code(result)
 
 
 def _cmd_targets(args, cfg=None):

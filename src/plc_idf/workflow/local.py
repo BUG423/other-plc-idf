@@ -78,9 +78,11 @@ def deploy_local(root: Path, manifest: dict, backend, *, execute=False, start=Tr
             else:
                 result = backend.run(report["release_manifest"], duration_s=duration_s,
                                      sample_interval_ms=sample_ms)
-            step.update({k: result[k] for k in ("status", "manifest_path", "stage", "run_id")
+            step.update({k: result[k] for k in ("status", "manifest_path", "stage", "run_id", "timeout_s", "error_code")
                          if k in result})
             if result.get("ok") is not True:
+                if result.get("error_code") == "E_TIMEOUT":
+                    report["error_code"] = "E_TIMEOUT"
                 raise ValueError(str(result.get("diagnostics") or result.get("error")
                                      or f"{op} not confirmed")[:2400])
             if op == "build":

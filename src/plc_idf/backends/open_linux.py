@@ -614,6 +614,39 @@ def _cc():
     return None
 
 
+def _compiler_step(command, stage, root, source_hash, timeout_s=60):
+    """Return compiler text or one local failure report, without retrying.
+
+    Preserve partial diagnostics in the build snapshot. A timed-out child
+    can leave output files, but they must never acquire a build manifest.
+    """
+    failure = {"ok": False, "status": "failed", "stage": stage,
+               "source_sha256": source_hash, "build_dir": str(root)}
+    log = root / f"{stage}.log"
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace",
+                                timeout=timeout_s, cwd=root)
+    except subprocess.TimeoutExpired as exc:
+        # TimeoutExpired can carry bytes even with text=True, including a
+        # final partial character. Put the stage and deadline first for CLI.
+        error = f"{stage} compiler process timed out after {timeout_s} s"
+        partial = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part or ""
+                          for part in (exc.stdout, exc.stderr))
+        diagnostics = error + "\n" + partial
+        failure.update(error=error, timeout_s=timeout_s, error_code="E_TIMEOUT")
+    else:
+        diagnostics = result.stdout + result.stderr
+        if result.returncode:
+            failure.update(returncode=result.returncode, error=f"{stage} exited with code {result.returncode}")
+        elif stage == "cc-version" and not result.stdout.partition("\n")[0].strip():
+            failure.update(error="C compiler did not report its version")
+        else:
+            log.write_text(diagnostics, encoding="utf-8")
+            return (result.stdout if stage == "cc-version" else diagnostics), None
+    log.write_text(diagnostics, encoding="utf-8")
+    return None, {**failure, "diagnostics": diagnostics}
+
+
 def _process(pid):
     """Observe process start time, state and argv without sending signals.
 
@@ -771,8 +804,9 @@ class OpenLinuxBackend:
 
         cycle_ms must match the task period. signals selects the scalar I/O
         contract. trace=True instruments supported statements in MAIN and
-        instantiated user blocks. Returns status and diagnostics,
-        with a manifest path on success. Invalid metadata or unsafe trace
+        instantiated user blocks. The ST and C compilers each have 60 s,
+        the C version probe 10 s. Failures return the stage and diagnostics.
+        Only success returns a manifest path. Invalid metadata or unsafe trace
         mapping raises ValueError. No release is installed or run here.
         """
         if type(trace) is not bool:
@@ -794,15 +828,9 @@ class OpenLinuxBackend:
         generated.mkdir()
         compiler = self.toolchain_dir / "bin/iec2c"
         command = [str(compiler), "-I", str(self.toolchain_dir / "lib"), "-T", str(generated), str(source_path)]
-        try:
-            result = subprocess.run(command, capture_output=True, text=True, timeout=60, cwd=root)
-        except subprocess.TimeoutExpired:
-            return {"ok": False, "status": "failed", "stage": "iec2c", "error": "compiler timed out", "build_dir": str(root)}
-        diagnostics = result.stdout + result.stderr
-        (root / "iec2c.log").write_text(diagnostics)
-        if result.returncode:
-            return {"ok": False, "status": "failed", "stage": "iec2c", "returncode": result.returncode,
-                    "diagnostics": diagnostics, "source_sha256": source_hash, "build_dir": str(root)}
+        diagnostics, failure = _compiler_step(command, "iec2c", root, source_hash)
+        if failure:
+            return failure
         generated_names = {path.name.lower(): path for path in generated.iterdir() if path.is_file()}
         for name in ("Config0.c", "Config0.h", "Res0.c", "POUS.h", "POUS.c"):
             if name.lower() not in generated_names:
@@ -825,9 +853,10 @@ class OpenLinuxBackend:
         cc = _cc()
         if not cc:
             raise OpenLinuxError("no C compiler is available (tried gcc, cc, clang)")
-        cc_record = {"command": cc,
-                     "version": subprocess.run([cc, "--version"], capture_output=True,
-                                               text=True, check=True).stdout.splitlines()[0]}
+        version, failure = _compiler_step([cc, "--version"], "cc-version", root, source_hash, timeout_s=10)
+        if failure:
+            return failure
+        cc_record = {"command": cc, "version": version.splitlines()[0]}
         if adapters:
             cc_record["init_guard"] = {"adapters": adapters, "pous_sha256": _sha(generated_names["pous.c"])}
         # Host platform is part of the program identity: identical machine
@@ -843,11 +872,9 @@ class OpenLinuxBackend:
                      str(root / "runner.c"), "-lm", "-o", str(root / "plc_runtime")]
         compile_inputs = [source_path, root / "runner.c", *sorted(path for path in generated.iterdir() if path.is_file())]
         compile_snapshot = {path.relative_to(root).as_posix(): _sha(path) for path in compile_inputs}
-        result_c = subprocess.run(command_c, capture_output=True, text=True, timeout=60, cwd=root)
-        (root / "cc.log").write_text(result_c.stdout + result_c.stderr)
-        if result_c.returncode:
-            return {"ok": False, "status": "failed", "stage": "cc", "returncode": result_c.returncode,
-                    "diagnostics": result_c.stdout + result_c.stderr, "build_dir": str(root)}
+        _, failure = _compiler_step(command_c, "cc", root, source_hash)
+        if failure:
+            return failure
         after_snapshot = {path.relative_to(root).as_posix(): _sha(path) for path in compile_inputs}
         if compile_snapshot != after_snapshot or _sha(source_path) != source_hash:
             raise OpenLinuxError("compiler source or generated inputs changed during the C build")

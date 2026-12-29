@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import socket
+import subprocess
 from unittest.mock import Mock
 
 import pytest
@@ -100,6 +101,36 @@ def test_local_pipeline_never_hands_off_stale_inputs_or_an_unrelated_release(tmp
     assert not result["ok"] and not result["steps"][-1]["executed"]
     backend.deploy.assert_called_once()
     backend.run.assert_not_called()
+
+
+@pytest.mark.parametrize(("stage", "deadline"), [("iec2c", 60), ("cc-version", 10), ("cc", 60)])
+def test_compile_timeout_keeps_evidence_and_stops_before_flash(
+        stage, deadline, tmp_path, capsys, real_toolchain, monkeypatch):
+    root, state = tmp_path / "app", tmp_path / "runtime"
+    create_open_project(root)
+    original = subprocess.run
+    attempts = []
+
+    def interrupt(command, **kwargs):
+        active = ("iec2c" if Path(command[0]).name == "iec2c" else
+                  "cc-version" if "--version" in command else "cc")
+        if active != stage:
+            return original(command, **kwargs)
+        assert kwargs["timeout"] == deadline
+        attempts.append(active)
+        raise subprocess.TimeoutExpired(command, deadline, output=b"partial", stderr=b"warning\xe4")
+
+    monkeypatch.setattr(subprocess, "run", interrupt)
+    result = invoke(root, capsys, "deploy", "--execute", "--toolchain-dir", real_toolchain,
+                    "--state-dir", state, code=124)
+    assert attempts == [stage] and not result["ok"] and result["error_code"] == "E_TIMEOUT"
+    assert result["stage"] == "build" and not state.exists()
+    step, = result["steps"]
+    assert step["stage"] == stage and step["timeout_s"] == deadline
+    snapshot, = (root / "build").glob("build-*")
+    log = (snapshot / f"{stage}.log").read_text()
+    assert "timed out" in log and "partialwarning" in log
+    assert not (snapshot / "build.json").exists()
 
 
 def test_local_deploy_and_dev_bind_their_own_samples(tmp_path, capsys, real_toolchain, pages):
