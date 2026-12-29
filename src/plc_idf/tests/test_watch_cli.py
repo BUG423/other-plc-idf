@@ -18,13 +18,18 @@ def invoke(capsys, root, *args, code=0):
     return json.loads(capsys.readouterr().out)
 
 
-def test_http_serves_only_session_page_and_cached_sample():
+def test_http_serves_only_session_page_and_cached_sample(monkeypatch):
+    def unexpected_lookup(*args):
+        pytest.fail("numeric loopback must not require DNS")
+
+    monkeypatch.setattr("socket.getfqdn", unexpected_lookup)
     reader = Mock(return_value={"status": "running", "frame": {"scan": 2, "values": {"A": True}}})
-    feed = watch_server._Feed({"interval_ms": 500, "mode": "adapter"}, reader)
-    server, url = watch_server._server(0, b"test-page", feed)
+    server, url = watch_server._server(0)
     endpoint = urlsplit(url)
     assert endpoint.hostname == "127.0.0.1"
     with server:
+        server.feed = watch_server._Feed({"interval_ms": 500, "mode": "adapter"}, reader)
+        server.page = b"test-page"
         thread = threading.Thread(target=server.serve_forever, args=(.01,))
         thread.start()
         try:

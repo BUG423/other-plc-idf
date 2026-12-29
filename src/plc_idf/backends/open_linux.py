@@ -188,6 +188,11 @@ def _profile(source, cycle_ms, signals=None):
 # supplies IEC time, and serializes the resulting fields.
 RUNNER_C = r'''
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#include <mach/mach_time.h>
+#include <pthread/qos.h>
+#endif
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -239,6 +244,27 @@ static int sleep_until(uint64_t target) {
         if (stopping) return 0;
     }
 }
+#ifdef __APPLE__
+/* Darwin's mach/mach_time.h expresses deadlines in hardware ticks, whose
+ * nanosecond ratio varies by host. Convert only the remaining scan interval
+ * (at most one second) and round up. CLOCK_MONOTONIC remains the clock for
+ * measured IEC time, observed lateness and the independent process deadline.
+ * Never synthesize missed cycles to compensate for delayed scheduling. */
+static mach_timebase_info_data_t tick_ratio;
+static int wait_for_scan(uint64_t target) {
+    while (!stopping) {
+        uint64_t base = mach_absolute_time();
+        uint64_t now = monotonic_ns();
+        if (now >= target) break;
+        uint64_t ticks = ((target - now) * tick_ratio.denom + tick_ratio.numer - 1) / tick_ratio.numer;
+        kern_return_t status = mach_wait_until(base + ticks);
+        if (status != KERN_SUCCESS && status != KERN_ABORTED) return -1;
+    }
+    return 0;
+}
+#else
+#define wait_for_scan sleep_until
+#endif
 static uint64_t watchdog_deadline_ns = 0;
 /* Whole-process deadline. SIGKILL bounds ST that never returns from a scan, so
  * it must come from outside the running scan: a detached thread delivers it.
@@ -324,13 +350,19 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+#ifdef __APPLE__
+    if (mach_timebase_info(&tick_ratio) != KERN_SUCCESS || !tick_ratio.numer || !tick_ratio.denom) return 4;
+    /* Only the live scan thread requests user-initiated scheduling. This is a
+     * best-effort hint, never a real-time guarantee or a change to ST policy. */
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
     const uint64_t start = monotonic_ns();
     const uint64_t duration_ns = (uint64_t)(duration * 1000000000.0);
     const uint64_t sample_ns = (uint64_t)(sample_ms * 1000000.0);
     uint64_t next = start, next_sample = start, max_late = 0;
     unsigned long scans = 0;
     while (!stopping && monotonic_ns() - start < duration_ns) {
-        if (sleep_until(next)) return 4;
+        if (wait_for_scan(next)) return 4;
         if (stopping) break;
         const uint64_t now = monotonic_ns();
         if (now - start >= duration_ns) break;

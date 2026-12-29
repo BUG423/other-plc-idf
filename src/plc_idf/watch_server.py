@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import secrets
+from socketserver import TCPServer
 import sys
 import threading
 import time
@@ -78,7 +79,17 @@ class _Feed:
                 return
 
 
-def _server(port, page, feed):
+class _LoopbackServer(ThreadingHTTPServer):
+    """Bind only the numeric local address, without reverse DNS on startup."""
+
+    def server_bind(self):
+        # HTTPServer's default getfqdn lookup can outlast a sample's TTL on a
+        # host with slow DNS. We use the literal Host header and no host names.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
+def _server(port):
     route = "/" + secrets.token_urlsafe(24) + "/"
 
     class View(BaseHTTPRequestHandler):
@@ -92,9 +103,9 @@ def _server(port, page, feed):
                 self.send_error(403)
                 return
             if self.path == route:
-                body, mime = page, "text/html"
-            elif self.path == route + "sample" and feed.read:
-                body, mime = _encode(feed.snapshot()).encode(), "application/json"
+                body, mime = self.server.page, "text/html"
+            elif self.path == route + "sample" and self.server.feed.read:
+                body, mime = _encode(self.server.feed.snapshot()).encode(), "application/json"
             else:
                 self.send_error(404)
                 return
@@ -108,7 +119,7 @@ def _server(port, page, feed):
             self.end_headers()
             self.wfile.write(body)
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), View)
+    server = _LoopbackServer(("127.0.0.1", port), View)
     return server, f"http://127.0.0.1:{server.server_port}{route}"
 
 
@@ -119,22 +130,24 @@ def present(data, reader, *, port, output, as_json):
     reads a live sample or is None for a replay. port=0 uses an ephemeral TCP
     port. A file export returns a receipt, serving prints one startup notice.
     """
-    feed = _Feed(data, reader)
-    page = _page(data)
     receipt = {"ok": True, "command": "watch", "mode": data["mode"], "read_only": True,
                "target": data["target"], "source_sha256": data["source_sha256"],
-               "device_access": "unknown" if feed.external else False}
+               "device_access": "unknown" if data["mode"] == "adapter" else False}
     if not reader:
         passed = all(case["passed"] for case in data["traces"])
         receipt.update(ok=passed, scenarios=len(data["traces"]), build_hash=data["build_hash"],
                        assertions_passed=passed)
     if output is not None:
+        page = _page(data)
         with output.open("xb") as stream:
             stream.write(page)
         return {**receipt, "status": "exported", "output": str(output.resolve())}
 
-    server, url = _server(port, page, feed)
+    server, url = _server(port)
     with server:
+        # Resolve port conflicts before the very first trusted monitor call.
+        feed = server.feed = _Feed(data, reader)
+        server.page = _page(data)
         worker = threading.Thread(target=feed.run, daemon=True) if reader else None
         if worker:
             worker.start()
