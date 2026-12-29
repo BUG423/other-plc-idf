@@ -408,9 +408,11 @@ def _read(source):
     except (_Unsupported, LadderError, RecursionError):
         line = model.line(model.position(model.at))
         raise ValueError(f"第 {line} 行附近结构不完整、范围不明或图形超出容量，请检查 ST。") from None
-    if model.labels and all(n["kind"] != "st" for n in model.networks):
+    if model.labels:
         # Validate the full graph after each edit. A redirect can close the
         # last exit of a loop even if the new edge alone is conditional.
+        # The basic editor treats typed helper calls as ST until the call
+        # projection, so recheck with all project signatures in scope.
         from .plcopen_jumps import lower_jumps
         lower_jumps(source)
     return model, result
@@ -724,6 +726,8 @@ def _modify(model, n, edit, value):
             result = result[:item["start"]+tok.start()] + value + result[item["start"]+tok.end():]
         return result
     if n["kind"] in _BRANCHES:
+        if n["kind"] == "goto" and n["guard"] and op in ("toggle","replace","series","parallel","remove"):
+            return _contacts(model, n, edit, value)
         _check(op=="delete" or n["kind"]=="goto" and op=="guard", "请使用标签或跳转编辑操作。")
     if op == "jump":
         _check(n["kind"] == "jump" and value.upper() in n["jump_options"], "跳转类型无效，EXIT 只能用于循环。")

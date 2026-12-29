@@ -179,13 +179,15 @@ function drawCoil(r,x,y,total) {
 // Show actual block pins, including the elapsed time and state accumulated by
 // MatIEC. An unconditional FB call is not a TRUE output or proof of activity.
 function pinReading(r,k) {
-  // A reference or an uninstantiated call has no independent pin sample.
-  // Only a direct binding identifies the actual argument's scan-end value.
+  // The reference shows its actual variable after the scan. A compiler
+  // may also expose a separate copy of the pin at the last invocation.
   const ref = r.inouts?.[k];
-  const key = ref || (r.procedure ? r.observed?.[k] : r.target+"."+k);
+  const pinKey = r.target+"."+k;
+  const key = ref || (r.procedure ? r.observed?.[k] : pinKey);
   const v = key ? value(key) : null;
   const desc = (ref?"↔ ":"")+k+"  "+text(v,key);
-  const hint = key ? (ref || r.procedure ? "实参扫描末值 · " : "")+key+" · "+text(v,key) : "无独立采样";
+  let hint = key ? (ref || r.procedure ? "实参扫描末值 · " : "")+key+" · "+text(v,key) : "无独立采样";
+  if (ref && !r.procedure && known(value(pinKey))) hint+=" · 引脚 "+pinKey+" = "+text(value(pinKey),pinKey);
   return {key:key||"",v,desc,hint};
 }
 function drawBlock(r,x,y,w,inputs,outputs) {
@@ -213,16 +215,14 @@ function drawBlock(r,x,y,w,inputs,outputs) {
 
 function drawing(r, available, editable) {
   if (r.kind==="st") return `<pre class="raw">${esc(r.text)}</pre>`;
-  if (r.kind==="goto" || r.kind==="label") {
-    const jump=r.kind==="goto", dest=pad(r.destination+1);
-    const name=esc(r.target)+(jump?"":":");
-    const target=editable?`<button data-action="${jump?"redirect":"rename_label"}">${name}</button>`:`<b>${name}</b>`;
-    const follow=jump && editable?`<button data-follow="${r.destination}">定位网络 ${dest} ↗</button>`:"";
-    return `<div class="jump"><span>${jump?(r.destination>r.id?"↳":"↰"):"⚑"}</span>${jump?"JMP":"标签"} ${target} ${follow}</div>`;
+  if (r.kind==="label") {
+    const name=esc(r.target)+":";
+    const target=editable?`<button data-action="rename_label">${name}</button>`:`<b>${name}</b>`;
+    return `<div class="jump"><span>⚑</span>标签 ${target}</div>`;
   }
   if (r.kind==="jump") return '<div class="jump"><span>↱</span><b>'+esc(r.target)+
     '</b> '+(r.target==="EXIT"?"退出当前循环":"结束当前调用")+'</div>';
-  const block = r.kind==="block", move = r.kind==="move";
+  const block = r.kind==="block", move = r.kind==="move", jump = r.kind==="goto";
   const paths = r.paths.length ? r.paths : [[]];
   const cols = Math.max(0,...paths.map(p=>p.length));
   const inputs = r.inputs || [], outputs = r.results || [];
@@ -234,7 +234,7 @@ function drawing(r, available, editable) {
     60+pinWidth(inputs)+pinWidth(outputs)) : 0;
   const margin = block ? Math.max(135, 8*longest([...Object.values(r.pins),...Object.values(r.outputs)])+55) : 0;
   const actionWidth = block ? boxWidth+margin*2 : move ? Math.max(250,8*(r.expression.length+r.target.length)+92)
-    : Math.max(154,8*r.target.length+42);
+    : jump ? Math.max(208,8*r.target.length+120) : Math.max(154,8*r.target.length+42);
   const w = Math.max(available, cols*fieldWidth+actionWidth+85);
   const h = Math.max(90,paths.length*70+14, block? 58+23*Math.max(inputs.length,outputs.length,1):0);
   const cy = h/2, left = 26, right = w-26;
@@ -261,7 +261,15 @@ function drawing(r, available, editable) {
         html+=label((start+end)/2,y-9,r.paths.length?"TRUE":"FALSE",tone(v));
     });
   }
-  if (block) {
+  if (jump) {
+    const offset=end+12;
+    html+=wire(end,cy,offset,cy,total);
+    html+=`<g ${editable?'data-action="redirect"':""}><title>修改跳转目标</title>
+      <path class="block" d="M${offset} ${cy-25} H${right-16} L${right} ${cy} L${right-16} ${cy+25} H${offset}Z"/>`;
+    html+=label(target,cy-4,(r.destination>r.id?"↳":"↰")+" JMP "+r.target,"label")+"</g>";
+    html+=`<g ${editable?'data-follow="'+r.destination+'"':""}>`+
+      label(target,cy+15,(editable?"定位网络 ":"网络 ")+pad(r.destination+1)+(editable?" ↗":""),"note")+"</g>";
+  } else if (block) {
     const x = guarded ? target : w/2;
     if (guarded) html+=wire(end,cy,x-boxWidth/2,cy,total);
     html+=drawBlock(r,x,cy,boxWidth,inputs,outputs);
@@ -364,7 +372,7 @@ function networkBody(n,width,editable=false,prefix="") {
   try {
     const parts=[controlHeader(n,editable),ran];
     if (n.flow_unknown) {
-      parts.push('<span class="uncertain">路径未推导</span>');
+      if (hasSample) parts.push('<span class="uncertain">路径未推导</span>');
       hasSample=false;
     }
     const header=parts.filter(Boolean).join("");

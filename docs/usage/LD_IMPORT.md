@@ -2,6 +2,8 @@
 
 `plcidf ladder import` 读取 PLCopen TC6 2.0 或 2.01 XML 的变量声明、连线和执行顺序，生成可编辑的 ST 文件或本地内存项目。可读取其他工具生成的受支持网络，无需 SDK 专有元数据或原始 ST。导入过程不编译、不连接设备、不修改原文件。
 
+带外部调用的 XML 需要 [`--vendor` 工程签名](VENDOR.md)。[跨网络跳转](JUMPS.md)、[读写参数与递归函数](PLCOPEN_INOUT.md) 使用有序图导入。默认保留显式跳转与递归调用。`--portable` 可将主程序跳转和受支持的尾递归转换为本机循环，保留在同一扫描内执行。
+
 若文件是 PLC-IDF 导出的 `.ld.json`，用 `plcidf ladder import program.ld.json --output restored.st` 重建 ST。它使用[结构化图格式](STRUCTURED_LD.md)，保留原声明和任务，不接受 XML 专用的改名、任务适配、地址映射或新建项目选项。
 
 ## 试用

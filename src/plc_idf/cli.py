@@ -134,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     action.add_argument("--cycle-ms", type=int)
     action.add_argument("--map-io", action="store_true", help="Explicitly map supported Boolean I/O addresses to local memory")
     action.add_argument("--portable", action="store_true",
-                        help="Translate explicit XML jumps to same-scan WHILE/CASE ST for MatIEC")
+                        help="Translate explicit jumps and supported tail calls to same-scan ST loops for MatIEC")
     action.add_argument("--vendor", type=Path, metavar="CATALOG",
                         help="Resolve external XML blocks with a local JSON signature catalog")
     common(action)

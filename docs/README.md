@@ -18,7 +18,10 @@ PLC-IDF 是可供独立应用引用的公共开发框架。设备协议、业务
 | 12 | [指令和函数](usage/INSTRUCTIONS.md) | 图形引脚、嵌套调用与函数体 |
 | 13 | [PLCopen XSD](usage/PLCOPEN_XSD.md) | 官方模式验证、变量声明与多程序单元 |
 | 14 | [图形表达式](usage/WATCH_EXPRESSIONS.md) | 动态下标、类型和读值范围 |
-| 15 | [协作规范](../AGENTS.md) | 业务边界、交付、设备状态与单文件记录规则 |
+| 15 | [外部库指令](usage/VENDOR.md) | 工程内签名、实例、过程与外部函数 |
+| 16 | [读写参数和递归](usage/PLCOPEN_INOUT.md) | VAR_IN_OUT、递归图及尾调用转换 |
+| 17 | [跨网络跳转](usage/JUMPS.md) | 编辑标签、检查回边和同一扫描内的执行顺序 |
+| 18 | [协作规范](../AGENTS.md) | 业务边界、交付、设备状态与单文件记录规则 |
 
 命令自带帮助，可从 `plcidf --help`、`plcidf build --help`、`plcidf model inspect --help` 进入。公开示例位于 [examples/open_linux](../examples/open_linux)。
 

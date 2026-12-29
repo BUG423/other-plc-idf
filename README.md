@@ -43,7 +43,7 @@ flowchart LR
 | 双向编辑 | ST、梯形图与 PLCopen XML 联动，可改指令引脚、函数体、分支、循环和跳转，按原场景逐扫描对比接口值 |
 | 只读监视 | 实时接口、数组与结构体成员、嵌套功能块实例、未知值筛选、逐帧回放和时序图 |
 | 执行轨迹 | 本地编译可开启 `--trace`，按执行顺序查看支持的赋值与调用返回值 |
-| PLCopen 交换 | 按 TC6 2.01 交换有序 LD，支持数组、结构体、嵌套循环、自定义函数和功能块 |
+| PLCopen 交换 | 按 TC6 2.01 交换有序 LD，支持数组、结构体、嵌套循环、跨网络跳转、标量读写引脚、递归函数图及已声明的外部库指令 |
 | 结构化梯形图 | 用 PLC-IDF JSON 保存网络、嵌套控制结构、声明和注释，重新导入生成 ST |
 | 模型读取 | 无需 MATLAB，静态检查 SLX 结构并提取其中的函数文本 |
 
@@ -83,6 +83,8 @@ plcidf -C projects/logic_lab edit --verify --trace
 ```
 
 打开终端网址，点击触点切换常开常闭，或拖入其他变量。直接修改 ST 时，右侧梯形图自动更新。也可以切换到 [XML](docs/usage/PLCOPEN_FLOW.md)，修改连接和参数，自动重建 ST 与图形。点击“验证草稿”可在临时工程内按原需求复验。保存只写工程 ST，不向 PLC 下装。
+
+双向引脚用 **↔** 标明，显示绑定变量的扫描末值。项目可在根目录提供 [外部指令声明](docs/usage/VENDOR.md)。声明用于核对参数和连线，执行仍需对应的库。对带标签跳转或可转换尾递归的草稿，点击 **转换为 MatIEC ST** 可生成同一扫描内的循环。原始递归图支持静态编辑，非尾递归未实现本机运行。
 
 ![电机控制的 ST 和梯形图双向编辑](docs/assets/motor-edit.png)
 
@@ -197,6 +199,7 @@ docs/             架构、使用说明和能力边界
 | [架构与项目规范](docs/architecture.md) | SDK / 应用分离、schema3、适配器和完整命令流程 |
 | [双向编辑](docs/usage/EDIT.md) | 改图、改 ST、导入、草稿验收与实时切换 |
 | [PLCopen 双向转换](docs/usage/PLCOPEN_FLOW.md) | 修改 XML、还原控制结构与校验结果 |
+| [读写参数和递归](docs/usage/PLCOPEN_INOUT.md) · [跨网络跳转](docs/usage/JUMPS.md) | 编辑实参、跳转目标和尾调用，生成本机可编译的循环 |
 | [指令与函数编辑](docs/usage/INSTRUCTIONS.md) | 嵌套调用、引脚和函数体 |
 | [结构化梯形图](docs/usage/STRUCTURED_LD.md) | 交换嵌套控制结构、网络与原始声明 |
 | [按实例查看和编辑](docs/usage/EDIT_UNITS.md) | 区分实例状态与共享的功能块定义 |

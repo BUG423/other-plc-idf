@@ -234,6 +234,26 @@ def _predeclare(helpers, registry, *, declaration=False):
     return infos
 
 
+@contextmanager
+def _program_signatures(source):
+    """Bind the same project declarations when lowering a standalone MAIN.
+
+    In multi-POU XML exchange the caller already owns the scope. The direct
+    conversion to local ST has no XML transaction, but needs the same formal
+    order for named arguments in expressions along explicit jump paths.
+    """
+    if active() or not set(_Model(source).words).intersection({"FUNCTION", "FUNCTION_BLOCK"}):
+        yield
+        return
+    _, units, _, occupied = _parts(source)
+    virtual = _virtual(occupied)
+    with _transaction() as registry:
+        prototypes = [_prototype(name, result, body, virtual) for name, result, body in units]
+        for info in _predeclare(prototypes, registry, declaration=True):
+            registry[info.name] = info
+        yield
+
+
 def _calls(node):
     if node.tag == "block":
         return {node.get("typeName", "").upper()}

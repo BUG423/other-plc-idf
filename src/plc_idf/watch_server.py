@@ -99,6 +99,14 @@ def _server(port, *, editor=None):
     class View(BaseHTTPRequestHandler):
         timeout = 4
 
+        def handle(self):
+            # A page can close while waiting for an XML preview or sample.
+            # Do not retry the request, which may have included a save.
+            try:
+                super().handle()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
         def log_message(self, *args):
             pass  # Do not write session URLs to the HTTP log.
 

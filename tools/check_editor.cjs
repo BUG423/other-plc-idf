@@ -221,6 +221,97 @@ async function checkControl(page) {
   assert.equal(await page.locator("#draftgraph .network").count(),22);
 }
 
+// Actual writable variables are separate from a compiler's internal copies.
+// Use a running 20 ms memory task, then edit uncompiled exchange drafts.
+async function checkExchange(page) {
+  const draft=page.locator("#draft"), xml=page.locator("#xmlDraft");
+  const source=await draft.inputValue();
+  const submit=()=>page.click('#editform [type="submit"]');
+  const synced=value=>page.waitForFunction(s=>document.getElementById("xmlDraft").value.includes(s),value);
+  const changed=value=>page.waitForFunction(s=>document.getElementById("draft").value.includes(s),value);
+  await synced("<inOutVariables>");
+  await page.waitForFunction(()=>Number(document.querySelector('.point[data-key="COUNTER"] .value')?.textContent)>0);
+  const ref=page.locator('#draftgraph [data-pin="LAMP"]');
+  assert.match(await ref.textContent(),/↔ LAMP +[01]/);
+  assert.match(await page.locator("#draftgraph").innerText(),/COUNTN ↔ COUNTER/);
+  await ref.click();
+  assert.match(await page.locator("#pinname option:checked").innerText(),/双向/);
+  await page.fill("#arg","COUNTER");
+  await submit();
+  await page.waitForFunction(()=>document.getElementById("formerror").textContent.length>0);
+  assert.equal(await draft.inputValue(),source);
+  await page.fill("#arg","SPARE");
+  await submit();
+  await changed("Lamp := SPARE");
+  await synced("<expression>SPARE</expression>");
+  assert.match(await ref.textContent(),/未知/);
+  await page.click("#xmlMode");
+  await xml.fill((await xml.inputValue()).replace("<expression>SPARE</expression>","<expression>HEARTBEAT</expression>"));
+  await changed("LAMP := HEARTBEAT");
+  assert.match(await ref.textContent(),/HEARTBEAT/);
+  await page.click("#stMode");
+  const suffix=source.slice(source.indexOf("CONFIGURATION"));
+  const header="PROGRAM MAIN\nVAR COUNTER : DINT; HEARTBEAT : BOOL; END_VAR\n";
+  const jumps=header+"IF HEARTBEAT THEN JMP Done; END_IF;\nStartHere:\nCOUNTER := COUNTER + 1;\n"+
+    "IF COUNTER < 3 THEN JMP StartHere; END_IF;\nDone:\nHEARTBEAT := TRUE;\nEND_PROGRAM\n"+suffix;
+  await draft.fill(jumps);
+  await synced('label="STARTHERE"');
+  await page.locator('#draftgraph [data-id="0"] [data-contact="0"]').first().click();
+  await page.click('[data-op="toggle"]');
+  await changed("IF NOT HEARTBEAT THEN JMP Done;");
+  await page.click("#undo");
+  await changed("IF HEARTBEAT THEN JMP Done;");
+  await page.locator("#draftgraph [data-action=rename_label]").first().click();
+  await page.fill("#arg","NextStep");
+  await submit();
+  await changed("JMP NextStep;");
+  await synced('label="NEXTSTEP"');
+  await page.locator("#draftgraph [data-action=redirect]").first().click();
+  await page.selectOption("#arg","NEXTSTEP");
+  await submit();
+  await changed("HEARTBEAT THEN JMP NEXTSTEP;");
+  await page.locator("#draftgraph [data-follow]").first().click();
+  assert.match(await page.locator("#draftgraph .chosen").innerText(),/NEXTSTEP/);
+  await page.click("#portable");
+  await changed("WHILE LDPC <> 0 DO");
+  assert.doesNotMatch(await draft.inputValue(),/JMP /);
+  await page.click("#undo");
+  await changed("HEARTBEAT THEN JMP NEXTSTEP;");
+  const external=header+"COUNTER := Demo.Plus(COUNTER, 2);\nEND_PROGRAM\n"+suffix;
+  await draft.fill(external);
+  await synced('typeName="DEMO.PLUS"');
+  await page.locator('#draftgraph [data-port="1"]').click();
+  await page.fill("#arg","7");
+  await submit();
+  await changed("Demo.Plus(COUNTER, 7)");
+  await synced("<expression>7</expression>");
+  await page.click("#xmlMode");
+  await xml.fill((await xml.inputValue()).replace("<expression>7</expression>","<expression>9</expression>"));
+  await changed("DEMO.PLUS(COUNTER, 9)");
+  await page.click("#stMode");
+  const recursive="FUNCTION Down : DINT\nVAR_INPUT N : DINT; END_VAR\n"+
+    "IF N <= 0 THEN Down := 0; ELSE Down := 1 + Down(N - 1); END_IF;\nEND_FUNCTION\n";
+  await draft.fill(recursive+header+"COUNTER := Down(4);\nEND_PROGRAM\n"+suffix);
+  await synced('typeName="DOWN"');
+  await page.selectOption("#unitPick","@DOWN");
+  await page.waitForFunction(()=>document.getElementById("unitInfo").textContent.includes("递归调用 DOWN"));
+  await page.locator('#draftgraph [data-port="0"]').first().click();
+  await page.fill("#arg","N - 2");
+  await submit();
+  await changed("Down(N - 2)");
+  await synced("<expression>2</expression>");
+  assert.equal(await page.locator("#draftgraph .ran").count(),0);
+  await page.click("#portable");
+  await page.waitForSelector("#ednote.warn");
+  assert.match(await draft.inputValue(),/1 \+ Down\(N - 2\)/);
+  await draft.fill((await draft.inputValue()).replace("1 + Down(N - 2)","Down(N - 2)"));
+  await page.waitForFunction(()=>!document.getElementById("portable").hidden);
+  await page.click("#portable");
+  await changed("WHILE TRUE DO");
+  await synced("LDTAIL");
+  assert.doesNotMatch(await draft.inputValue(),/Down\(N - 2\)/);
+}
+
 async function checkInstances(page) {
   await page.selectOption("#unitPick","@MYINVERT");
   await page.waitForFunction(()=>document.getElementById("unitInfo").textContent.includes("所有调用处"));
@@ -312,10 +403,47 @@ async function checkLive(page, receipt) {
   const browser = await chromium.launch({ headless: true, channel: process.env.PLCIDF_BROWSER_CHANNEL || undefined });
   const root = mkdtempSync(join(tmpdir(), "plcidf-editor-"));
   try {
-    for (const template of ["motor", "counter", "structured","instances"]) {
+    for (const template of ["exchange", "motor", "counter", "structured","instances"]) {
       const dir = join(root, template);
-      execFileSync(cli, ["init", dir, "--template", template==="instances"?"counter":template, "--json"], { env, timeout: 30000 });
-      if (template === "motor") await session(browser, dir, "--verify", p => checkDraft(p, join(dir, "main.st")));
+      execFileSync(cli, ["init", dir, "--template", ["instances","exchange"].includes(template)?"counter":template, "--json"], { env, timeout: 30000 });
+      if (template==="exchange") {
+        const file=join(dir,"main.st"), source=readFileSync(file,"utf8");
+        writeFileSync(join(dir,"plcopen-vendor.json"),JSON.stringify({schema:"plcidf.vendor.v1",
+          instructions:[{name:"Demo.Plus",kind:"function",inputs:{X:"DINT",Y:"DINT"},result:"DINT"}]}));
+        writeFileSync(file,`(* Local memory only, 20 ms task. No RETAIN. COUNTER starts
+   at zero and advances once per scan. HEARTBEAT toggles
+   every ten scans. No inputs, no physical outputs. *)
+FUNCTION Advance : DINT
+VAR_INPUT Delta : DINT; END_VAR
+VAR_IN_OUT CountN : DINT; END_VAR
+CountN := CountN + Delta;
+Advance := CountN;
+END_FUNCTION
+
+FUNCTION_BLOCK Blink
+VAR_INPUT Tick : DINT; END_VAR
+VAR_IN_OUT Lamp : BOOL; END_VAR
+VAR_OUTPUT LastTick : DINT; END_VAR
+IF (Tick MOD 10) = 0 THEN
+    Lamp := NOT Lamp;
+END_IF;
+LastTick := Tick;
+END_FUNCTION_BLOCK
+
+PROGRAM MAIN
+VAR
+    COUNTER : DINT := 0;
+    HEARTBEAT : BOOL := FALSE;
+    StepN, Last : DINT := 0;
+    Spare : BOOL := FALSE;
+    Indicator : Blink;
+END_VAR
+StepN := Advance(1, COUNTER);
+Indicator(Tick := StepN, Lamp := HEARTBEAT, LastTick => Last);
+END_PROGRAM
+`+source.slice(source.indexOf("CONFIGURATION")));
+        await session(browser,dir,"--live",checkExchange);
+      } else if (template === "motor") await session(browser, dir, "--verify", p => checkDraft(p, join(dir, "main.st")));
       else if (template === "counter") await session(browser, dir, "--live", checkLive);
       else if (template === "structured") await session(browser, dir, "--verify", checkControl);
       else {
@@ -335,7 +463,7 @@ END_FUNCTION_BLOCK
         await session(browser,dir,"--live",checkInstances);
       }
     }
-    console.log("ST/LD editing, XML, comparison, control regions, instances, live restart and stale tabs passed");
+    console.log("ST, LD, XML, typed calls, writable pins, recursion, jump targets, scenarios, live restart and stale tabs passed");
   } finally {
     await browser.close();
     rmSync(root, { recursive: true, force: true });

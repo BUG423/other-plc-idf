@@ -19,7 +19,7 @@ function createEditor() {
   // The XML buffer may be incomplete while typing. Keep the last valid ST
   // revision until the matching import and analysis have both succeeded.
   const xml=$("xmlDraft");
-  let xmlSource=null, xmlPending=false, xmlRequest=0, xmlDebounce;
+  let xmlSource=null, xmlError=null, xmlPending=false, xmlRequest=0, xmlDebounce;
   const prefix=()=>unit?unit+".":"";
   const row=()=>model?.networks[active], atom=()=>row()?.paths[path]?.[contactIndex];
   const synced=()=>!xmlPending && model && parsed===input.value;
@@ -47,10 +47,12 @@ function createEditor() {
     $("save").disabled=locked || xmlPending || !revision || !changed();
     $("verify").disabled=locked || xmlPending || busy || !revision;
     $("download").disabled=xmlPending;
-    $("portable").hidden=!!unit || !model?.networks.some(n=>n.kind==="label");
+    $("portable").hidden=!(xmlSource===parsed && $("unitInfo").dataset.recursive)
+      && (!!unit || !model?.networks.some(n=>n.kind==="label"));
     $("portable").disabled=locked || !synced();
     $("stMode").disabled=locked || xmlPending;
     $("xmlMode").disabled=locked || !synced();
+    $("xmlMode").classList.toggle("exchangeFailed",!xmlPending && synced() && xmlError===input.value);
     $("xmlReset").hidden=!xmlPending;
     xml.readOnly=locked || (!xmlPending && xmlSource!==input.value);
     $("compare").disabled=locked || busy || !revision || !synced();
@@ -155,11 +157,17 @@ function createEditor() {
       if (when) tools.push(`<button data-op="${id}">${caption}</button>`);
     }
     let name="网络 "+pad(active+1)+" · "+(pin?n.target+"."+pin:c?c.variable:n.target||n.calls?.[0]?.name||"ST");
+    function contacts() {
+      add("toggle",c.negated?"转常开":"转常闭");
+      add("replace","替换"); add("series","＋ 串联"); add("parallel","＋ 并联");
+      add("remove","删触点",n.paths.flat().length>1);
+    }
     if (n.kind==="label" || n.kind==="goto") {
       if (n.kind==="label") add("rename_label","重命名标签");
       else {
         add("redirect","跳转目标");
         add("guard",n.guard?"修改跳转条件":"＋ 条件");
+        if (c && n.guard) contacts();
       }
       add("delete","删除网络",n.can_delete);
     } else if (n.kind==="instruction") {
@@ -167,11 +175,7 @@ function createEditor() {
       add("instruction_rhs","表达式",!!n.rhs);
       add("island","编辑整条语句");
     } else if (n.editable) {
-      if (c && !pin && n.kind!=="jump") {
-        add("toggle",c.negated?"转常开":"转常闭");
-        add("replace","替换"); add("series","＋ 串联"); add("parallel","＋ 并联");
-        add("remove","删触点",n.paths.flat().length>1);
-      }
+      if (c && !pin && n.kind!=="jump") contacts();
       if (n.kind==="block") add("pin","编辑引脚");
       else if (n.kind==="jump") add("jump","修改跳转",n.jump_options.length>1);
       else {
@@ -258,7 +262,8 @@ function createEditor() {
   }
   async function refreshXml() {
     const id=++xmlRequest,source=input.value;
-    xmlSource=null;xml.readOnly=true;
+    xmlSource=xmlError=null;xml.readOnly=true;
+    $("xmlMode").title="正在同步 PLCopen XML…";
     xml.value="正在生成 PLCopen XML…";
     try {
       const result=await call("export_ld",{source,format:"plcopen"});
@@ -269,9 +274,10 @@ function createEditor() {
       state();
     } catch(e) {
       if (id===xmlRequest && input.value===source) {
-        xmlSource=null;xml.value="";
+        xmlSource=null;xmlError=source;xml.value="";
         $("xmlMode").title="未同步 · "+e.message;
         if (!xml.hidden) {language(false);problem(e);}
+        state();
       }
     }
   }
@@ -366,7 +372,10 @@ function createEditor() {
         source_sha256:model.source_sha256,...edit}});
       if (v!==version) return;
       remember(input.value); draft(answer.source,answer,where);
-      if (edit.op==="portable") note("跳转已转换为同一扫描内的 WHILE 和 CASE，可撤销。请核对新程序并重新编译。");
+      if (edit.op==="portable") {
+        const translated=[answer.jumps_translated?"跳转":"",answer.tail_calls_translated?"尾递归":""].filter(Boolean);
+        note(translated.join("和")+"已转换为同一扫描内的循环，可撤销。请核对新程序并重新编译。");
+      }
       $("editModal").close();
     } catch(e) {
       if ($("editModal").open) $("formerror").textContent=e.message;
@@ -570,7 +579,11 @@ function createEditor() {
     const region=e.target.closest("[data-region]")?.dataset.region;
     const action=e.target.closest("[data-action]")?.dataset.action;
     const follow=e.target.closest("[data-follow]")?.dataset.follow;
-    if (follow!=null) return choose(Number(follow));
+    if (follow!=null) {
+      choose(Number(follow));
+      graph.querySelector(".chosen")?.scrollIntoView({block:"center",inline:"nearest"});
+      return;
+    }
     const fn=e.target.closest("[data-call]")?.dataset;
     choose(Number(id),false,slotOf(e),pinName);
     if (fn) edit(fn.port==null?"instruction_name":"port",{call:Number(fn.call),port:fn.port==null?undefined:Number(fn.port)});
@@ -708,7 +721,8 @@ function createEditor() {
       const failed=report.runs.some(run=>run.summary.failed);
       const detail=f?"首处差异 "+f.scenario+"  #"+f.scan+"  "+f.elapsed_ms+" ms  "+f.signal+
         "  "+text(f.before,f.signal)+" → "+text(f.after,f.signal)+" · 共 "+report.differences+" 处差异":"所测接口值一致";
-      note(title+(report.jumps_translated?" · 已转换 JMP":"")+" · "+detail+(failed?" · 有验收场景失败":" · 两版均通过场景验收"),!!f || failed);
+      const conversions=(report.jumps_translated?" · 已转换 JMP":"")+(report.tail_calls_translated?" · 已转换尾递归":"");
+      note(title+conversions+" · "+detail+(failed?" · 有验收场景失败":" · 两版均通过场景验收"),!!f || failed);
     } catch(e) {problem(e);} finally {busy=false;state();}
   };
   $("import").onclick=()=>$("xml").click();
@@ -716,14 +730,16 @@ function createEditor() {
     const file=e.target.files[0];e.target.value="";
     if (!file) return;
     if (file.size>4*1024*1024) return note("梯形图文件上限为 4 MiB",true);
-    const before=input.value, beforeRequest=xmlRequest;
+    // Only a draft change can invalidate a file import. Background XML
+    // rendering after undo may still be in flight for this same revision.
+    const before=input.value, beforeVersion=version;
     try {
       const xml=await file.text();
       const native=file.name.toLowerCase().endsWith(".json");
       const map_io=!native && data.target==="open-linux" && /\baddress\s*=/i.test(xml)
         && confirm("文件含地址。将支持的 BOOL 地址改为本地内存变量？不保留物理绑定。");
       const result=await call("import",native?{graph:xml,format:"structured"}:{xml,map_io});
-      if (before!==input.value || beforeRequest!==xmlRequest || xmlPending)
+      if (before!==input.value || beforeVersion!==version || xmlPending)
         return note("草稿已改变，请重新导入。",true);
       const mapped=Object.keys(result.memory_mappings||{}).length;
       const details=native?"保留图内的 ST 声明与任务。":`其中 ${mapped} 个地址将转为内存变量。任务周期 ${result.cycle_ms} ms。`;

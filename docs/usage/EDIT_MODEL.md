@@ -98,8 +98,10 @@ print(analyze(draft)["networks"][motor["id"]]["text"])
 | `control` | `level`、`field`、`value` | 改动 `controls[level]` 中键名等于 `field` 的控制字段，例如 `field="labels"`、`value="1, 4..5"` |
 | `wrap` | `kind`、`fields`、`source_sha256`，可选 `last` | 为从 `network` 到 `last` 的连续同层网络添加一层控制结构，包含两端，默认只处理当前网络 |
 | `jump` | `value` | 改用当前网络 `jump_options` 允许的跳转关键字 |
+| `rename_label` | `value` | 修改 `label` 名和引用它的所有跳转，作用域为当前程序单元 |
+| `redirect` | `value` | 将一条 `goto` 引向已有标签，`destination` 返回目标网络编号 |
 | `island` | `value`、`source_sha256` | 替换 `kind="st"` 的完整 ST 片段，可生成多条网络。必传当前源码摘要 |
-| `insert` | `value` | 在当前语句后插入一条完整赋值、功能块调用、合法跳转或单分支 IF。空程序使用 `network=-1`。跳转后禁止插入 |
+| `insert` | `value` | 插入完整赋值、调用、标签、合法跳转或单分支 IF。空程序使用 `network=-1`。先插入 `Done:` 再插入 `JMP Done;`，详见[跳转检查](JUMPS.md) |
 | `delete` | 无 | 删除当前语句 |
 | `up`、`down`、`move` | `move` 另传目标索引 `to` | 同层相邻交换或移动到目标位置 |
 

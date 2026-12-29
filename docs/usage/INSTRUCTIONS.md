@@ -61,7 +61,7 @@ draft = apply_unit_edit(source, {
 print(analyze_unit(draft, unit)["networks"][0]["text"])
 ```
 
-函数选择支持 `MAIN` 之前声明、返回单个标量且局部变量和输入均为可确认标量的定义。含有 `VAR_IN_OUT`、外部变量、重名或不明确的声明请保留在 ST 中。函数视图使用原始文件的行号和字符位置，`references` 中每行为空数组。
+函数选择支持 `MAIN` 之前声明、返回单个标量且局部变量和输入均为可确认标量的定义。`VAR_IN_OUT` 需要[可确认的调用绑定](PLCOPEN_INOUT.md)。可通过[工程声明文件](VENDOR.md)提供外部指令的类型和引脚顺序。重名或不明确的声明请保留在 ST 中。函数视图使用原始文件的行号和字符位置，`references` 中每行为空数组。
 
 | 操作 | 附加字段 | 范围 |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ print(analyze_unit(draft, unit)["networks"][0]["text"])
 | `instruction_target` | `value` | 修改带有赋值左值的指令目标 |
 | `island` | `value` | 对原本保留为 ST 的指令，整体修订完整语句并重新分析 |
 
-每个操作还要传入 `network` 和 `source_sha256`。可读的调用位于 `network.calls`，没有调用的网络可省略该字段。节点的 `role` 区分整句调用、赋值右侧、块引脚和控制字段。`parent` 和 `depth` 表示调用之间的嵌套关系，`ports[].child` 表示单一直接输入调用，`children` 列出实参中的直接子调用。端口的 `direction` 取 `in`、`out` 或 `arg`。`formal`、`type`、`result_type` 和 `variable` 仅在可确认时出现。字符位置 `start`、`end` 指向整份草稿，采用从 0 开始、右端不包含的 Unicode 字符区间，行号从 1 开始。
+每个操作还要传入 `network` 和 `source_sha256`。可读的调用位于 `network.calls`，没有调用的网络可省略该字段。节点的 `role` 区分整句调用、赋值右侧、块引脚和控制字段。`parent` 和 `depth` 表示调用之间的嵌套关系，`ports[].child` 表示单一直接输入调用，`children` 列出实参中的直接子调用。端口的 `direction` 取 `in`、`out`、`inout` 或 `arg`。`formal`、`type`、`result_type` 和 `variable` 仅在可确认时出现。字符位置 `start`、`end` 指向整份草稿，采用从 0 开始、右端不包含的 Unicode 字符区间，行号从 1 开始。
 
 ## 编辑边界与验证
 

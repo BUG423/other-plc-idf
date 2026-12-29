@@ -76,16 +76,31 @@ def export_graph_file(path, folder):
             "compiled":False, "device_access":False}
 
 
+def _portable_copy(source):
+    """Return the local ST candidate and the actual translations performed.
+
+    Transform checked tail calls first so the program dispatcher can retain
+    the converted auxiliary POUs. Neither conversion executes any code.
+    """
+    from .plcopen_jumps import portable_program
+    from .plcopen_tail import portable_recursion
+    helpers = portable_recursion(source)
+    result, counter = portable_program(helpers)
+    return result, {"jumps_translated": counter is not None,
+                    "tail_calls_translated": helpers != source,
+                    **({"dispatch_variable": counter} if counter else {})}
+
+
 def import_file(args):
     """Import LD XML to ST or a memory project, or structured JSON to ST.
 
     The CLI supplies source, output/new_project, program_name and cycle_ms.
-    For XML, portable optionally lowers jumps to same-scan ST. vendor is
+    For XML, portable optionally lowers jumps and tail calls to loops. vendor is
     an explicit prototype catalog for offline exchange, without library code.
     No existing paths are overwritten. Errors raise ValueError/OSError.
     An inferred task is reported, not treated as a physical device mapping.
     """
-    from .plcopen_jumps import has_jumps, portable_program
+    from .plcopen_jumps import has_jumps
     from .plcopen_vendor import catalog_hash, load_vendor, vendor_scope
     from .targets import get_profile
     project = args.new_project
@@ -111,8 +126,11 @@ def import_file(args):
                           map_io=args.map_io)
         source = parsed.pop("source")
         if portable:
-            source, counter = portable_program(source)
-            parsed.update(portable=True, jumps_translated=counter is not None)
+            source, changes = _portable_copy(source)
+            parsed.update(portable=True, **changes)
+            if changes["tail_calls_translated"]:
+                parsed["translated_functions"] = parsed.pop("recursive_functions", [])
+            counter = changes.get("dispatch_variable")
             if counter is not None:
                 parsed["locals"][counter] = "INT"
                 parsed.update(dispatch_variable=counter, explicit_jumps=False)
@@ -286,18 +304,18 @@ class Document:
             from .ladder_import import import_ld
             text = import_ld(self.export_xml(text), program_name="MAIN",
                              cycle_ms=self.manifest["task"]["cycle_ms"])
-        from .plcopen_jumps import portable_source
-        # For explicit JMP the local compiler consumes IEC dispatch loops.
+        # For explicit JMP and tail calls the compiler consumes IEC loops.
         # Keep their build identities in the report and out of the live view.
-        portable = [portable_source(s) if len(s.encode()) <= 128 * 1024 else s
+        portable = [_portable_copy(s) if len(s.encode()) <= 128 * 1024 else (s, {})
                     for s in (baseline, text)]
-        first = self.verify(portable[0])
-        second = self.verify(portable[1])
+        first = self.verify(portable[0][0])
+        second = self.verify(portable[1][0])
         if self.read() != original:
             raise Conflict("对比期间 ST 文件发生变化，请重新载入。")
         result = _compare_views(first, second, roundtrip)
-        if portable != [baseline, text]:
-            result["jumps_translated"] = True
+        for key in ("jumps_translated", "tail_calls_translated"):
+            if any(changes.get(key) for _, changes in portable):
+                result[key] = True
         result["format"] = ("structured" if structured else "plcopen") if roundtrip else "draft"
         return result
 
@@ -362,9 +380,8 @@ class Document:
         if not isinstance(unit, str):
             raise ValueError("无效的程序单元")
         if action == "portable":
-            from .plcopen_jumps import portable_source
-            source = _source(portable_source(source))
-            unit = ""
+            source, changes = _portable_copy(source)
+            return {"source": _source(source), "model": analyze_unit(source), **changes}
         elif action == "change":
             if not isinstance(body.get("edit"), dict):
                 raise ValueError("缺少梯形图操作")

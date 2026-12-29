@@ -190,8 +190,10 @@ def lower_jumps(source: str):
     ambiguous declarations, unsupported statements, duplicate or missing
     labels, closed cycles and unsafe counted-loop entries. No side effects.
     """
-    graph = _export_graph(source, TypedEditor)
-    return graph, Lower(graph).lower()
+    from .plcopen_pous import _program_signatures
+    with _program_signatures(source):
+        graph = _export_graph(source, TypedEditor)
+        return graph, Lower(graph).lower()
 
 
 def _statement(step):
