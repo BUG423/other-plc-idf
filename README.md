@@ -134,7 +134,7 @@ python tools/check_ai_workflow.py --toolchain-dir "$HOME/.cache/plcidf/matiec"
 python tools/check_distribution.py --toolchain-dir "$HOME/.cache/plcidf/matiec"
 ```
 
-依赖真实编译器的测试默认使用 `plcidf toolchain --install` 写入的 `~/.cache/plcidf/matiec`，`PLCIDF_OPEN_LINUX_TOOLCHAIN` 可指向别的已校验工具链；两处都找不到工具链时这些用例跳过，静态契约测试照常运行。CI 分别检查公共软件契约、真实本地编译运行，以及 sdist / wheel 在全新环境中的安装使用；不连接现场设备。CI 运行在 ubuntu 与 macos-14 上：WSL2 复用同一套 Linux 命令路径，没有单独的 CI 任务；Windows 原生运行和真机验收不在当前验证范围内。
+依赖真实编译器的测试默认使用 `plcidf toolchain --install` 写入的 `~/.cache/plcidf/matiec`，`PLCIDF_OPEN_LINUX_TOOLCHAIN` 可指向别的已校验工具链；两处都找不到工具链时这些用例跳过，静态契约测试照常运行。CI 分别检查公共软件契约、真实本地编译运行，以及 sdist / wheel 在全新环境中的安装使用；不连接现场设备。CI 运行在 ubuntu 与 macos-15 上：WSL2 复用同一套 Linux 命令路径，没有单独的 CI 任务；Windows 原生运行和真机验收不在当前验证范围内。
 
 ## 📚 目录与文档
 
