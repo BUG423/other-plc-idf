@@ -10,17 +10,19 @@ from __future__ import annotations
 import hashlib
 import re
 
-from .backends.watch import WATCH_TYPES, _WATCH_INT
+from .edit_control import _CONTROLS, _LOOPS, _STOPS, _Controls
 from .ladder import Expr, LadderError
-from .open_contract import INTEGER_RANGES, _RESERVED
-from .watch_logic import _ALWAYS, _IDENT, _Model, _REFERENCE, _Unsupported, _and, _require
+from .open_contract import _RESERVED
+from .watch_logic import _ALWAYS, _IDENT, _Model, _REFERENCE, _Unsupported, _require
 
 
-_CONTROLS = {"FOR": "END_FOR", "WHILE": "END_WHILE", "REPEAT": "END_REPEAT",
-             "CASE": "END_CASE", "IF": "END_IF"}
-_STOPS = {"END_IF", "ELSE", "ELSIF", "END_PROGRAM", ""}
-_INTEGERS = INTEGER_RANGES | _WATCH_INT
 _LIMIT = 128 * 1024
+_DECLARATIONS = frozenset("""PROGRAM END_PROGRAM CONFIGURATION END_CONFIGURATION
+    RESOURCE END_RESOURCE TASK VAR VAR_INPUT VAR_OUTPUT VAR_IN_OUT VAR_TEMP VAR_GLOBAL
+    VAR_EXTERNAL VAR_ACCESS VAR_CONFIG END_VAR TYPE END_TYPE STRUCT END_STRUCT
+    FUNCTION END_FUNCTION FUNCTION_BLOCK END_FUNCTION_BLOCK ACTION END_ACTION
+    TRANSITION END_TRANSITION""".split())
+_BOUNDARIES = {*_CONTROLS, *_STOPS, "THEN", "OF", "TO", "BY", "DO", ":", "RETURN", "EXIT"}
 
 
 def _check(condition, message):
@@ -37,7 +39,7 @@ def _sha(source):
     return hashlib.sha256(source.encode()).hexdigest()
 
 
-class _Editor(_Model):
+class _Editor(_Controls):
     """Retain token boundaries while reusing the watch expression grammar."""
 
     def __init__(self, source):
@@ -46,6 +48,7 @@ class _Editor(_Model):
         self.body = 0
         self.scopes = []
         self.guard_ranges = []
+        self.strict_fragment = False
         self.newline = "\r\n" if "\r\n" in source else "\n"
 
     def position(self, token):
@@ -106,53 +109,56 @@ class _Editor(_Model):
                 contact.update(atoms[contact["variable"]])
         return result
 
-    def conditional(self, parent, depth, first):
-        remaining = parent
-        for _ in range(32):
-            self.take()
-            start = self.at
-            predicate = self.expression()
-            _require(predicate is not None)
-            guard = self.bounds(start, self.at)
-            self.take("THEN")
-            self.sequence(_and(remaining, predicate), depth + 1, predicate, guard, remaining, first)
-            remaining = _and(remaining, Expr("not", args=(predicate,)))
-            if self.peek() != "ELSIF":
-                break
-        if self.peek() == "ELSE":
-            self.take()
-            self.sequence(remaining, depth + 1, first=first)
-        self.take("END_IF")
-        self.take(";")
-
-    def sequence(self, active=_ALWAYS, depth=0, direct=None, guard=None, incoming=_ALWAYS, first=None):
+    def sequence(self, active=_ALWAYS, depth=0, direct=None, guard=None, incoming=_ALWAYS,
+                 first=None, case_arm=False):
         _require(depth <= 16)
         scope = self.at
+        self.scope_sizes[scope] = 0
+        jump_options = ["RETURN"]
+        if any(c["kind"] in _LOOPS for c in self.controls):
+            jump_options.append("EXIT")
+        uncertain = any(c.get("uncertain") for c in self.controls)
         while self.peek() not in _STOPS:
+            if case_arm and (re.match(r"[+\-0-9]", self.peek()) or
+                             self.words[self.at + 1:self.at + 2] in ([":"], [","], [".."], ["#"])):
+                # Stop even for a symbolic label. If it cannot be validated,
+                # retain the entire CASE, never infer the preceding arm.
+                break
             start, index = self.at, len(self.networks)
             _require(index < 128)
+            self.scope_sizes[scope] += 1
             if self.peek() in _CONTROLS:
-                if self.peek() == "IF":
-                    try:
-                        self.conditional(active, depth, index if first is None else first)
-                        continue
-                    except (_Unsupported, LadderError):
-                        del self.networks[index:], self.scopes[index:], self.guard_ranges[index:]
-                        self.at = start
+                warnings, budget = len(self.warnings), self.budget
+                try:
+                    self._structured(active, index if first is None else first)
+                    continue
+                except (_Unsupported, LadderError):
+                    if self.strict_fragment:
+                        raise
+                    del self.networks[index:], self.scopes[index:], self.guard_ranges[index:]
+                    del self.warnings[warnings:]
+                    self.at, self.budget = start, budget
                 self.island()
                 self.networks.append({"kind": "st", "target": "", "paths": []})
                 self.warnings.append(f"第 {self.line(self.position(start))} 行控制结构保留为 ST。")
+            elif self.peek() in jump_options and self.words[self.at + 1:self.at + 2] == [";"]:
+                self.networks.append({"kind": "jump", "target": self.take(),
+                                      "paths": self.paths(active)})
+                self.take(";")
             else:
                 self.statement(active)
+                if self.strict_fragment:
+                    _require(not _BOUNDARIES.intersection(self.words[start:self.at]))
             begin, last = self.bounds(start, self.at)
             n = self.networks[index]
+            n.update(controls=self.controls.copy(), jump_options=jump_options, flow_unknown=uncertain)
             rhs = ""
             editable = n["kind"] != "st"
             effective = n["paths"] if editable else None
             if editable:
-                if n["kind"] != "block":
+                if n["kind"] not in ("block", "jump"):
                     rhs = self.span(start + 2, self.at - 1, original=True)
-                    editable = self.writable(n["target"])
+                    editable = self.writable(n["target"]) and not self._counter(n, n["target"])
                 if n["kind"] == "coil":
                     # The controlling IF and the value being written are
                     # independent edit sites. Do not write an implicit hold
@@ -174,6 +180,8 @@ class _Editor(_Model):
                      guard_line=self.line(guard[0]) if guard else None,
                      conditional=depth > 0, effective_paths=effective, editable=editable,
                      supply_paths=self.paths(supply) if editable else None, _first=first)
+            if not editable and n["kind"] != "st":
+                self.warnings.append(f"第 {n['line']} 行目标为只读变量或循环计数器。")
             self.scopes.append(scope)
             self.guard_ranges.append(guard)
 
@@ -183,15 +191,19 @@ class _Editor(_Model):
     def writable(self, name):
         if not self.types:
             return bool(_IDENT.fullmatch(name) and name not in _RESERVED)
-        return bool(_REFERENCE.fullmatch(name) and name not in self.readonly
-                    and self.types.get(name) in WATCH_TYPES)
+        root = re.split(r"[.\[]", name, 1)[0].strip()
+        return root not in self.readonly and self.assignable_type(name) is not None
 
-    def destination(self, value, kind):
+    def _counter(self, n, name):
+        return any(region.get("counter") == name for region in n["controls"])
+
+    def destination(self, n, value, kind):
         # Static array indices and field names may contain spaces. Match
         # normalized IEC identity but write exactly the spelling supplied.
         words = _Model(value).words
-        _check(len(words) == 1 and self.writable(words[0]) and self.types.get(words[0]) == kind,
-               "目标须为同类型可写变量，不能写入输入、常量或功能块。")
+        _check(len(words) == 1 and self.writable(words[0]) and not self._counter(n, words[0])
+               and self.assignable_type(words[0]) == kind,
+               "目标须为同类型可写变量，不能写入输入、常量、功能块或当前循环计数器。")
 
     def attached_comment(self, n):
         # A trailing line comment, or a leading paragraph attached to this
@@ -206,7 +218,8 @@ class _Editor(_Model):
         if not (0 <= a < b < len(self.networks) and self.scopes[a] == self.scopes[b]):
             return False
         x, y = self.networks[a], self.networks[b]
-        return (x["editable"] and y["editable"] and not self.source[x["end"]:y["start"]].strip()
+        return (x["editable"] and y["editable"] and "jump" not in (x["kind"], y["kind"])
+                and not self.source[x["end"]:y["start"]].strip()
                 and not self.attached_comment(x) and not self.attached_comment(y))
 
     def build(self):
@@ -236,8 +249,8 @@ class _Editor(_Model):
             end = n["end"]
             tail = self.source[end:].split("\n", 1)[0]
             n.update(can_up=self.adjacent(i - 1, i), can_down=self.adjacent(i, i + 1),
-                     can_insert=n["editable"] and not re.search(r"//|\(\*", tail),
-                     can_delete=n["editable"] and self.scopes.count(self.scopes[i]) > 1
+                     can_insert=n["editable"] and n["kind"] != "jump" and not re.search(r"//|\(\*", tail),
+                     can_delete=n["editable"] and self.scope_sizes[self.scopes[i]] > 1
                      and not self.attached_comment(n))
         return {"networks": self.networks, "warnings": self.warnings,
                 "types": self.types, "writable": [k for k in self.types if self.writable(k)],
@@ -245,25 +258,22 @@ class _Editor(_Model):
                 "can_insert": not self.networks}
 
     def mark_writes(self):
-        # Preserve the watch view's scan-end uncertainty on feedback. An
-        # opaque ST island can write any variable, including block members.
-        last_write, opaque = {}, -1
-        for n in self.networks:
-            if n["kind"] == "st":
-                opaque = n["id"]
-            for name in (n["target"], *n.get("outputs", {}).values()):
-                last_write[name] = n["id"]
+        changed = self.write_test()
 
         def mark(paths, start):
             for path in paths or []:
                 for c in path:
-                    names = _REFERENCE.findall(c["variable"])
-                    if opaque >= start or any(last_write.get(k, -1) >= start or
-                                              last_write.get(k.partition(".")[0], -1) >= start
-                                              for k in names):
+                    if changed(c["variable"], start):
                         c["before_write"] = True
 
+        early_return = False
         for n in self.networks:
+            if early_return or n["flow_unknown"]:
+                n.update(flow_unknown=True, effective_paths=None, supply_paths=None)
+                n.pop("guard_paths", None)
+            if n["target"] == "RETURN" or (n["kind"] == "st" and
+                    {"RETURN", "JMP", "GOTO"}.intersection(_Model(n["text"]).words)):
+                early_return = True
             # A branch condition is read on entry. An earlier statement of
             # that same branch can already have overwritten the tested bit.
             group = n.pop("_first")
@@ -295,42 +305,9 @@ class _Editor(_Model):
         try:
             expr = parser.expression()
             _require(not parser.peek())
-        except (_Unsupported, RecursionError):
-            raise ValueError("表达式不完整、含未声明变量或超出图形编辑范围。") from None
-        _check(expected is None or (expr is not None) == (expected == "BOOL"),
-               f"表达式类型与 {expected} 不符。")
-        if self.types:
-            for comparison in parser.comparisons.values():
-                sides = []
-                for operand in (comparison["left"], comparison["right"]):
-                    side = _Model(operand)
-                    side.inherit_types(self)
-                    if side.expression() is not None:
-                        sides.append("BOOL")
-                    elif any(token.startswith(("T#", "TIME#")) or
-                             (_REFERENCE.fullmatch(token) and token != "MOD"
-                              and side.kind(token) == "TIME") for token in side.words):
-                        sides.append("TIME")
-                    else:
-                        sides.append("NUMBER")
-                _check(sides[0] == sides[1], "比较两端须同属布尔、时间或数值类型。")
-        if expr is None and expected:
-            for word in parser.words:
-                if word in ("(", ")", "+", "-", "*", "/", "MOD"):
-                    continue
-                is_time = word.startswith(("T#", "TIME#"))
-                if _REFERENCE.fullmatch(word) and not is_time:
-                    kind = parser.kind(word)
-                    _check(kind == expected, f"变量 {word} 必须是 {expected}。")
-                elif expected == "TIME":
-                    _check(is_time, "时间引脚需要 TIME 值，例如 T#60ms。")
-                else:
-                    _check(not is_time, f"{expected} 不能使用 TIME 值。")
-                    if expected in _INTEGERS:
-                        _check(word.isdigit(), "整数引脚不能使用小数。")
-            if expected in _INTEGERS and re.fullmatch(r"[+-]?\d+", value):
-                lo, hi = _INTEGERS[expected]
-                _check(lo <= int(value) <= hi, f"数值超出 {expected} 范围。")
+            parser.verify_expression(expected)
+        except (_Unsupported, RecursionError) as exc:
+            raise ValueError(str(exc) or "表达式不完整、含未声明变量或超出图形编辑范围。") from None
         return expr
 
     def pin(self, n, pin, value):
@@ -341,16 +318,13 @@ class _Editor(_Model):
         kind = self.block_pins[block][key]
         output = key in n["results"]
         if output:
-            self.destination(value, kind)
+            self.destination(n, value, kind)
         else:
             self.check_value(value, kind)
+        if key in n["pin_ranges"]:
+            return self.replace(*n["pin_ranges"][key], value)
+        _check(not n["positional"], "位置参数只能原位修改，请在 ST 中增加引脚。")
         tokens = _Model(n["text"])
-        for i, word in enumerate(tokens.words[:-1]):
-            if word == key and tokens.words[i + 1] in (":=", "=>"):
-                token = tokens.tokens[i + 2]
-                length = token.end() - token.start() if output else len(n["pins"][key])
-                start = n["start"] + token.start()
-                return self.replace(start, start + length, value)
         at = n["start"] + tokens.tokens[-2].start()
         comma = ", " if n["pins"] or n["outputs"] else ""
         return self.replace(at, at, f"{comma}{key} {'=>' if output else ':='} {value}")
@@ -457,6 +431,8 @@ def _contacts(model, n, edit, value):
             return model.replace(previous["end"], b, "")
     # Only the selected path changes if the same source token appears on
     # several parallel branches. Rebuild this expression, never its neighbours.
+    _check(not any(c.get("unobserved") for path in paths for c in path),
+           "展开会重复求值动态访问或函数，请直接修改表达式。")
     terms = [[_operand(model.source[c["start"]:c["end"]], c["negated"]) for c in p] for p in paths]
     if op == "remove":
         terms[row].pop(col)
@@ -478,21 +454,95 @@ def _insert(model, item, value):
     _check(tokens[-1] == ";" and tokens.count(";") == (2 if guarded else 1)
            and (not guarded or (tokens[-2] == "END_IF" and tokens.count("THEN") == 1))
            and not set(tokens).intersection({"PROGRAM", "END_PROGRAM", "ELSE", "ELSIF", "END_VAR"}),
-           "只能插入一条完整赋值、功能块调用或单分支 IF 语句。")
+           "只能插入一条完整赋值、功能块调用、合法跳转或单分支 IF 语句。")
     if item is None:
         at = model.body
         prefix = model.newline if at and not model.source[:at].endswith("\n") else ""
         return model.replace(at, at, prefix + value + model.newline)
-    _check(item["can_insert"], "该位置有尾注或保留语句，请在 ST 中插入。")
+    _check(item["can_insert"], "该位置有尾注、跳转或保留语句，请在 ST 中插入。")
     at = item["end"]
     line = model.source.rfind("\n", 0, item["start"]) + 1
     indent = re.match(r"[ \t]*", model.source[line:]).group()
     return model.replace(at, at, model.newline + indent + value)
 
 
+def _replace_island(model, n, value):
+    """Validate a standalone statement list, then reparse it in its actual arm.
+
+    A retained ST unit may become several graphical statements. Offset checks
+    on both neighbours and the enclosing headers prevent a new delimiter or
+    unterminated comment from silently changing what belongs to another arm.
+    Opaque expressions still need the actual compiler for semantic checks.
+    """
+    _check(n["kind"] == "st", "请选择保留的 ST 块。")
+    _check(isinstance(value, str) and 0 < len(value.strip()) <= _LIMIT and "\x00" not in value,
+           "ST 块不能为空或超出容量。")
+    value = value.strip()
+    a, b = n["start"], n["end"]
+    result = model.source[:a] + value + model.source[b:]
+    _check(len(result.encode()) <= _LIMIT, "修改后源码超过 128 KiB。")
+    lexical = _Model(value, dynamic=False)
+    _check(lexical.words and lexical.words[-1] == ";" and lexical.tokens[-1].end() == len(value)
+           and not _DECLARATIONS.intersection(lexical.words)
+           and not re.search(r"[{}]|\*\)", lexical.code),
+           "ST 块须以完整语句结束，不能插入声明、配置、指令或未闭合的注释和字符串。")
+    delimiters = []
+    for word in lexical.words:
+        if word in ("(", "["):
+            delimiters.append(")" if word == "(" else "]")
+        elif word in (")", "]"):
+            _check(delimiters and delimiters.pop() == word, "ST 块括号不匹配。")
+        elif word == ";":
+            _check(not delimiters, "ST 块存在未闭合的括号。")
+
+    fragment = _Editor(value)
+    fragment.inherit_types(model)
+    fragment.readonly = model.readonly
+    fragment.controls = n["controls"].copy()
+    fragment.strict_fragment = True
+    try:
+        fragment.sequence(depth=len(fragment.controls))
+        _require(not fragment.peek() and fragment.networks)
+    except (_Unsupported, LadderError, RecursionError):
+        raise ValueError("ST 块控制结构不完整或越过了当前分支。") from None
+
+    updated, _ = _read(result)
+    shift = len(value) - (b - a)
+    i, count = n["id"], len(fragment.networks)
+    inserted = updated.networks[i:i + count]
+    outside = updated.networks[:i] + updated.networks[i + count:]
+    _check(len(inserted) == count and len(outside) == len(model.networks) - 1
+           and updated.code[:a] == model.code[:a] and updated.code[b + shift:] == model.code[b:],
+           "ST 块修改影响了相邻语句的边界。")
+
+    def headers(row, original=False):
+        return [(c["kind"], c["text"], c["start"] + (shift if original and c["start"] >= b else 0))
+                for c in row["controls"]]
+
+    parent = headers(n)
+    for row in inserted:
+        _check(a <= row["start"] < row["end"] <= b + shift
+               and headers(row)[:len(parent)] == parent
+               and (row["editable"] or row["kind"] == "st"),
+               "ST 块越过当前控制区域或包含只读写入。")
+    unchanged = model.networks[:i] + model.networks[i + 1:]
+    for old, new in zip(unchanged, outside, strict=True):
+        offset = shift if old["start"] >= b else 0
+        _check(old["start"] + offset == new["start"] and old["text"] == new["text"]
+               and old["kind"] == new["kind"] and headers(old, True) == headers(new),
+               "ST 块修改影响了其他网络或控制分支。")
+    return result
+
+
 def _modify(model, n, edit, value):
     op, i = edit["op"], n["id"]
+    if op == "control":
+        return model._control_edit(n, edit, value)
     _check(n["editable"], "此网络保留为只读 ST，请直接编辑源码。")
+    if op == "jump":
+        _check(n["kind"] == "jump" and value.upper() in n["jump_options"], "跳转类型无效，EXIT 只能用于循环。")
+        return model.replace(n["start"], n["start"] + len(n["target"]), value)
+    _check(n["kind"] != "jump" or op in ("delete", "guard"), "跳转不可移动或用作普通赋值。")
     if op in ("up", "down", "move"):
         return model.reorder(n, edit.get("to") if op == "move" else i + (1 if op == "down" else -1))
     if op == "delete":
@@ -503,7 +553,7 @@ def _modify(model, n, edit, value):
     if op == "pin":
         return model.pin(n, edit.get("pin"), value)
     if op == "target":
-        model.destination(value, model.types.get(n["target"]))
+        model.destination(n, value, model.assignable_type(n["target"]))
         width = _Model(n["text"]).tokens[0].end()
         return model.replace(n["start"], n["start"] + width, value)
     if op == "coil":
@@ -520,7 +570,7 @@ def _modify(model, n, edit, value):
             return model.replace(n["start"], n["end"], f"IF {value} THEN {n['text']} END_IF;")
         return model.replace(*model.expression_bounds(n, True), value)
     if op == "rhs":
-        model.check_value(value, model.types.get(n["target"]))
+        model.check_value(value, model.assignable_type(n["target"]))
         return model.replace(*model.expression_bounds(n), value)
     raise ValueError("不支持的图形编辑操作。")
 
@@ -529,7 +579,8 @@ def apply_edit(source: str, edit: dict) -> str:
     """Apply a single operation to ST text and return a new source string.
 
     edit uses zero-based network, path and contact IDs from analyze(). An
-    optional source_sha256 rejects stale edits. See docs/usage/EDIT_MODEL.md
+    optional source_sha256 rejects stale edits (required for retained ST
+    replacements). See docs/usage/EDIT_MODEL.md
     for operations and limitations. Invalid/ambiguous edits raise ValueError
     before returning any text. No I/O, device commands or compiler calls.
     """
@@ -539,7 +590,8 @@ def apply_edit(source: str, edit: dict) -> str:
            "源码已变化，请刷新后重新编辑。")
     op, i = edit["op"], edit.get("network")
     value = edit.get("value", "")
-    if op in ("replace", "series", "parallel", "pin", "target", "coil", "rhs", "guard", "insert"):
+    if op in ("replace", "series", "parallel", "pin", "target", "coil", "rhs", "guard", "insert",
+              "jump", "control"):
         _check(isinstance(value, str) and 0 < len(value.strip()) <= 2048,
                "请输入有效值，最长 2048 个字符。")
         value = value.strip()
@@ -547,6 +599,9 @@ def apply_edit(source: str, edit: dict) -> str:
                and (op == "insert" or ";" not in value),
                "图形编辑不接受注释、指令、字符串或额外语句。")
     networks = model.networks
+    if op == "island":
+        _check("source_sha256" in edit, "替换 ST 块需要原始源码摘要，请刷新图形。")
+        return _replace_island(model, _index(i, networks, "网络"), value)
     if op == "insert":
         empty = not networks and type(i) is int and i == -1
         result = _insert(model, None if empty else _index(i, networks, "网络"), value)
@@ -563,11 +618,12 @@ def apply_edit(source: str, edit: dict) -> str:
            "修改导致未声明变量、类型不匹配或不支持的结构，请检查 ST。")
     if op == "insert":
         added = new.networks[i + 1]
-        if added["guard"]:
+        if _Model(value).words[0] == "IF":
+            _check(added["guard"], "新分支需要明确的布尔条件。")
             new.check_value(added["guard"], "BOOL")
         if added["kind"] == "block":
             for pin, arg in {**added["pins"], **added["outputs"]}.items():
                 new.pin(added, pin, arg)
-        else:
-            new.check_value(added["rhs"], new.types.get(added["target"]))
+        elif added["kind"] != "jump":
+            new.check_value(added["rhs"], new.assignable_type(added["target"]))
     return result

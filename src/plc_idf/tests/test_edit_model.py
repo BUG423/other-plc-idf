@@ -308,3 +308,201 @@ def test_real_compiler_accepts_edited_array_struct_and_custom_block(real_toolcha
     result = OpenLinuxBackend(real_toolchain, tmp_path / "state").build(
         path, tmp_path / "build", signals={"inputs": {"START": "BOOL"}, "outputs": {"DONE": "BOOL"}})
     assert result["ok"], result
+
+
+CONTROL = """(* Local 20 ms task. Non-retained integer counts start at zero.
+   Mode selects the loop, cut stops the for-loop before the second addition.
+   The default branch returns before incrementing the total by ten. *)
+PROGRAM MAIN
+VAR
+    mode : INT := 0;
+    cut : BOOL := FALSE;
+    total, idx : INT := 0;
+END_VAR
+total := 0;
+CASE mode OF
+    1, 3..5:
+        FOR idx := 1 TO 3 DO
+            IF cut AND idx = 2 THEN
+                EXIT;
+            END_IF;
+            total := total + idx;
+        END_FOR;
+    -2:
+        WHILE total < 2 DO
+            total := total + 1;
+        END_WHILE;
+    7:
+        REPEAT
+            total := total + 1;
+        UNTIL total >= 3 END_REPEAT;
+    ELSE
+        total := -1;
+        RETURN;
+END_CASE;
+total := total + 10;
+END_PROGRAM
+
+CONFIGURATION Config0
+RESOURCE Res0 ON PLC
+    TASK scan (INTERVAL := T#20ms, PRIORITY := 0);
+    PROGRAM instance0 WITH scan : MAIN;
+END_RESOURCE
+END_CONFIGURATION
+"""
+
+
+def test_nested_control_regions_preserve_source_order_and_explicit_unknown_paths():
+    source = CONTROL.replace("\n", "\r\n")
+    graph = analyze(source)
+    assert not graph["warnings"]
+    assert json.loads(json.dumps(graph)) == graph
+    nodes = graph["networks"]
+    assert [n["kind"] for n in nodes] == ["move", "jump", "move", "move", "move", "move", "jump", "move"]
+    assert [n["flow_unknown"] for n in nodes] == [False, True, True, True, True, False, False, True]
+    assert [c["kind"] for c in nodes[1]["controls"]] == ["CASE", "FOR", "IF"]
+    assert nodes[1]["guard"] == "cut AND idx = 2"
+    assert nodes[1]["jump_options"] == ["RETURN", "EXIT"]
+    assert nodes[6]["jump_options"] == ["RETURN"]
+    for n in nodes:
+        if n["flow_unknown"]:
+            assert n["supply_paths"] is None and n["effective_paths"] is None
+        assert source[n["start"]:n["end"]] == n["text"]
+        for c in n["controls"]:
+            assert c["start"] <= n["start"] < n["end"] <= c["end"]
+            for item in [c, *c["fields"]]:
+                assert item["line"] == source.count("\n", 0, item["start"]) + 1
+                assert item["end_line"] == source.count("\n", 0, item["end"]) + 1
+            for f in c["fields"]:
+                assert f.get("implicit") or source[f["start"]:f["end"]] == f["value"]
+
+
+@pytest.mark.parametrize("index,level,field,value,before,after", [
+    (5, 0, "selector", "mode + 1", "CASE mode OF", "CASE mode + 1 OF"),
+    (2, 0, "labels", "1..5", "1, 3..5:", "1..5:"),
+    (1, 1, "from", "-1", "idx := 1", "idx := -1"),
+    (2, 1, "to", "mode", "TO 3", "TO mode"),
+    (2, 1, "by", "2", "TO 3 DO", "TO 3 BY 2 DO"),
+    (1, 2, "condition", "NOT cut", "cut AND idx = 2", "NOT cut"),
+    (3, 1, "condition", "total < 5", "total < 2", "total < 5"),
+    (4, 1, "condition", "total >= 4", "total >= 3", "total >= 4"),
+])
+def test_control_edit_changes_only_selected_header(index, level, field, value, before, after):
+    assert change(CONTROL, "control", index, level=level, field=field, value=value) == (
+        CONTROL.replace(before, after))
+
+
+def test_case_selection_handles_ranges_negative_values_and_else_exclusions():
+    import operator
+
+    source = "CASE mode OF -2, 0..2: q := TRUE; 4: q := FALSE; ELSE q := x; END_CASE;"
+    first, second, rest = analyze(source)["networks"]
+    comparisons = {"=": operator.eq, ">": operator.gt, "<": operator.lt,
+                   ">=": operator.ge, "<=": operator.le}
+    for mode in range(-5, 10):
+        for n, expected in [(first, mode in (-2, 0, 1, 2)), (second, mode == 4),
+                            (rest, mode not in (-2, 0, 1, 2, 4))]:
+            paths = n["supply_paths"]
+            assert all(c["left"] == "MODE" and not c["negated"] for p in paths for c in p)
+            assert any(all(comparisons[c["op"]](mode, int(c["right"])) for c in p)
+                       for p in paths) == expected
+    changed = source.replace("q := TRUE;", "mode := 7; q := TRUE;")
+    assert analyze(changed)["networks"][1]["supply_paths"][0][0]["before_write"]
+
+
+def test_exits_and_returns_cannot_be_reordered_or_cross_scopes():
+    loop = "WHILE x DO q := a; r := b; END_WHILE;"
+    edited = change(loop, "insert", 1, value="IF x THEN EXIT; END_IF;")
+    jump = analyze(edited)["networks"][2]
+    assert jump["target"] == "EXIT" and not jump["can_insert"] and not jump["can_delete"]
+    assert change(edited, "jump", 2, value="RETURN") == edited.replace("EXIT", "RETURN")
+    added = change(loop, "insert", 1, value="EXIT;")
+    assert change(added, "delete", 2) == loop.replace(" END_WHILE", "\n END_WHILE")
+    assert change(loop, "down", 0) == loop.replace("q := a; r := b;", "r := b; q := a;")
+    for op, i, opts in [("down", 1, {}), ("up", 2, {}), ("insert", 2, {"value": "q := x;"})]:
+        with pytest.raises(ValueError):
+            change(added, op, i, **opts)
+    with pytest.raises(ValueError):
+        change("q := x;", "insert", 0, value="EXIT;")
+    with pytest.raises(ValueError):
+        change("RETURN;", "jump", 0, value="EXIT")
+    assert change("", "insert", -1, value="RETURN;") == "RETURN;\n"
+
+
+@pytest.mark.parametrize("level,field,value", [
+    (0, "labels", "2..1"), (0, "labels", "2..3, 3"), (0, "labels", "3, -2"),
+    (0, "labels", "9: total := 42"), (0, "labels", "65535"), (0, "selector", "cut"),
+    (0, "selector", "missing"), (1, "from", "2.5"), (1, "to", "32768"),
+    (1, "by", "(0)"), (1, "by", "FALSE"), (1, "counter", "total"),
+    (2, "condition", "idx"), (2, "condition", "cut THEN RETURN"),
+    (-1, "labels", "0"), (True, "labels", "0"),
+])
+def test_invalid_controls_never_return_a_candidate(level, field, value):
+    with pytest.raises(ValueError):
+        change(CONTROL, "control", 1, level=level, field=field, value=value)
+
+
+def test_headers_and_opaque_statements_keep_source_tokens_and_comments():
+    source = ("CASE mode OF\n1, (* special *) 3: q := unknown(x); r := b;\n"
+              "ELSE IF vendor(x) THEN s := t; END_IF; END_CASE;")
+    first, second, third = analyze(source)["networks"]
+    assert first["kind"] == "st" and source[first["start"]:first["end"]] == "q := unknown(x);"
+    assert not first["controls"][0]["fields"][1]["editable"]
+    with pytest.raises(ValueError):
+        change(source, "control", 1, level=0, field="labels", value="1")
+    assert change(source, "control", 0, level=0, field="selector", value="other") == (
+        source.replace("mode", "other"))
+    assert second["editable"] and third["editable"] and third["flow_unknown"]
+    assert not third["controls"][1]["fields"][0]["editable"]
+    assert change(source, "rhs", 2, value="NOT t") == source.replace("s := t", "s := NOT t")
+    for op, opts in [("target", {"value": "idx"}), ("insert", {"value": "idx := 4;"})]:
+        with pytest.raises(ValueError):
+            change(CONTROL, op, 2, **opts)
+
+
+def test_dynamic_calls_and_positional_pin_replacement_preserve_evaluation_count():
+    source = ("PROGRAM MAIN VAR bits: ARRAY[1..5] OF BOOL; i:INT; flag:BOOL; "
+              "data: REAL; timer:TON; END_VAR bits[i] := flag; "
+              "flag := bits[i+1] XOR NOT (ABS(MAX(data,3.2)) > 1.0); "
+              "timer(bits[i], T#20ms); END_PROGRAM")
+    graph = analyze(source)
+    assert not graph["warnings"]
+    assert graph["networks"][0]["dynamic_target"]
+    assert graph["networks"][2]["positional"]
+    assert change(source, "pin", 2, pin="PT", value="T#10ms") == source.replace("T#20ms", "T#10ms")
+    assert change(source, "target", 0, value="bits[i+1]") == source.replace("bits[i] :=", "bits[i+1] :=")
+    with pytest.raises(ValueError, match="重复求值"):
+        change(source, "toggle", 1, path=0, contact=0)
+    with pytest.raises(ValueError, match="位置参数"):
+        change(source, "pin", 2, pin="Q", value="flag")
+
+
+def test_real_control_graph_roundtrip_and_edited_behavior(real_toolchain, tmp_path):
+    """Compare actual MatIEC executions for a rewrite and a deliberate change."""
+    from plc_idf.backends.open_linux import OpenLinuxBackend
+
+    backend = OpenLinuxBackend(real_toolchain, tmp_path / "state")
+    frames = [{"MODE": m, "CUT": c} for m in (-2, 0, 1, 2, 3, 4, 5, 6, 7) for c in (False, True)]
+
+    def replay(source):
+        path = tmp_path / "draft.st"
+        path.write_text(source, encoding="utf-8")
+        signals = {"inputs": {"MODE": "INT", "CUT": "BOOL"}, "outputs": {"TOTAL": "INT"}}
+        build = backend.build(path, tmp_path / "builds", signals=signals)
+        assert build["ok"], build
+        release = backend.deploy(build["manifest_path"], execute=True)
+        result = backend.replay(release["manifest_path"], frames, timeout_s=5)
+        assert result["ok"], result
+        return [sample["values"]["TOTAL"] for sample in result["samples"]]
+
+    original = replay(CONTROL)
+    assert original == [12, 12, -1, -1, 16, 11, -1, -1, 16, 11, 16, 11, 16, 11, -1, -1, 13, 13]
+    draft = change(CONTROL, "control", 1, level=0, field="labels", value="1, 3, 4, 5")
+    draft = change(draft, "control", 2, level=1, field="by", value="1")
+    draft = change(draft, "control", 1, level=2, field="condition", value="idx = 2 AND cut")
+    draft = change(draft, "rhs", 2, value="idx + total")
+    draft = change(draft, "control", 3, level=1, field="condition", value="total <= 1")
+    draft = change(draft, "control", 4, level=1, field="condition", value="total > 2")
+    assert replay(draft) == original
+    edited = change(draft, "control", 2, level=1, field="to", value="4")
+    assert replay(edited) == [20 if v == 16 else v for v in original]
