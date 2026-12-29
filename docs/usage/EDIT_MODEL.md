@@ -96,11 +96,14 @@ print(analyze(draft)["networks"][motor["id"]]["text"])
 | `coil` | `value` 取 `set` 或 `reset` | 切换置位、复位，或把普通线圈改成条件置位、复位 |
 | `pin` | `pin`、`value` | 修改或添加功能块引脚参数 |
 | `control` | `level`、`field`、`value` | 改动 `controls[level]` 中键名等于 `field` 的控制字段，例如 `field="labels"`、`value="1, 4..5"` |
+| `wrap` | `kind`、`fields`、`source_sha256`，可选 `last` | 为从 `network` 到 `last` 的连续同层网络添加一层控制结构，包含两端，默认只处理当前网络 |
 | `jump` | `value` | 改用当前网络 `jump_options` 允许的跳转关键字 |
 | `island` | `value`、`source_sha256` | 替换 `kind="st"` 的完整 ST 片段，可生成多条网络。必传当前源码摘要 |
 | `insert` | `value` | 在当前语句后插入一条完整赋值、功能块调用、合法跳转或单分支 IF。空程序使用 `network=-1`。跳转后禁止插入 |
 | `delete` | 无 | 删除当前语句 |
 | `up`、`down`、`move` | `move` 另传目标索引 `to` | 同层相邻交换或移动到目标位置 |
+
+`wrap_last` 是可选范围的最后一个网络编号，`wrap_end` 是该网络含尾注的结束字符偏移。不可选时为 `null`。`wrap` 的 `kind` 为 `IF`、`WHILE` 或 `REPEAT` 时，`fields` 传 `condition`，其中 `REPEAT` 传退出条件。`CASE` 传 `selector` 和 `labels`。`FOR` 传 `counter`、`from`、`to` 和可选的 `by`。字段值使用 ST 文本。图形操作重新核对范围内外的语句和控制层级，保留原语句顺序。参见[在图上新建分支与循环](EDIT.md#在图上新建分支与循环)。
 
 图形编辑限 128 KiB 源码、128 个网络、16 层控制结构嵌套、每个 `CASE` 最多 64 个单值或区间。图形展开另有数量限制。普通字段最长 2048 个字符，不接受指令、字符串或注释。`island` 允许语句内的字符串和注释，替换内容须以分号结束，控制结构和括号须在片段中闭合，不能加入声明、配置或指令。编辑器重新核对片段外的语句位置、原文和控制层级。解析和类型检查覆盖受支持的子集，实际可编译性仍须通过目标编译器验证。
 

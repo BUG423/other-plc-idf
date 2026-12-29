@@ -66,12 +66,14 @@ def test_local_frames_distinguish_live_terminal_and_bad_samples(data, terminal):
 def test_local_startup_binds_verified_types_before_the_first_frame(data):
     backend = Mock()
     report = _local_report(data)
+    report["sample_interval_ms"] = 800
     backend.monitor.side_effect = [
         {**report, "ok": False, "status": "starting", "sample": None}, report,
         {**report, "ok": False, "status": "bundle-changed-unverified", "bundle_integrity": "changed-or-unavailable"},
     ]
     read = watch._local_reader(data, backend, RUN)
     assert read() == {"status": "starting", "frame": None}
+    assert data["runtime_sample_ms"] == 800 and data["interval_ms"] == 100
     assert data["watch_types"] == report["watch_types"]
     assert read()["frame"]["values"]["TIMER.ET"] == 40
     assert read()["frame"] is None

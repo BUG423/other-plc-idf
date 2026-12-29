@@ -1316,7 +1316,7 @@ class OpenLinuxBackend:
             status = "bundle-changed-unverified"
         return {"ok": bool(sample) and not sample_error and (match or bool(terminal)) and not stale and bundle_integrity == "verified", "status": status,
                 "sample_error": sample_error,
-                "sample_age_s": sample_age_s,
+                "sample_age_s": sample_age_s, "sample_interval_ms": record["sample_interval_ms"],
                 "bundle_integrity": bundle_integrity, "integrity_error": integrity_error,
                 "exit_code": exit_code,
                 "run_id": run_id, "process_alive": match,

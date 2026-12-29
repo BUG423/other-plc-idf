@@ -10,13 +10,16 @@ from __future__ import annotations
 import hashlib
 import re
 
-from .edit_control import _CONTROLS, _LOOPS, _STOPS, _Controls
+from .edit_control import _CONTROLS, _INTEGERS, _LOOPS, _STOPS, _Controls, _intervals
 from .ladder import Expr, LadderError
 from .open_contract import _RESERVED
 from .watch_logic import _ALWAYS, _IDENT, _Model, _REFERENCE, _Unsupported, _require
 
 
 _LIMIT = 128 * 1024
+_LINE_SPACE = re.compile(r"[ \t]*")
+_LINE_BREAK = re.compile(r"[\r\n]")
+_COMMENT_MARK = re.compile(r"\(\*|\*\)")
 _DECLARATIONS = frozenset("""PROGRAM END_PROGRAM CONFIGURATION END_CONFIGURATION
     RESOURCE END_RESOURCE TASK VAR VAR_INPUT VAR_OUTPUT VAR_IN_OUT VAR_TEMP VAR_GLOBAL
     VAR_EXTERNAL VAR_ACCESS VAR_CONFIG END_VAR TYPE END_TYPE STRUCT END_STRUCT
@@ -221,6 +224,25 @@ class _Editor(_Controls):
                 and not self.source[x["end"]:y["start"]].strip()
                 and not self.attached_comment(x) and not self.attached_comment(y))
 
+    def wrap_limits(self):
+        # Unlike reordering, wrapping never changes the relative order of a
+        # comment and its statement. Check *masked* gaps and actual arm IDs.
+        for i in reversed(range(len(self.networks))):
+            n = self.networks[i]
+            n["wrap_last"] = n["wrap_end"] = None
+            if not n["editable"] or len(n["controls"]) >= 16:
+                continue
+            try:
+                n["wrap_end"] = _tail_comment_end(self.source, n["end"])
+            except ValueError:
+                continue
+            n["wrap_last"] = i
+            if i + 1 < len(self.networks) and self.scopes[i] == self.scopes[i + 1]:
+                other = self.networks[i + 1]
+                if (n["kind"] != "jump" and other["wrap_last"] is not None
+                        and not self.code[n["end"]:other["start"]].strip()):
+                    n["wrap_last"] = other["wrap_last"]
+
     def build(self):
         _require(len(self.tokens) <= 32768)
         programs = [i for i, word in enumerate(self.words) if word == "PROGRAM"
@@ -244,6 +266,7 @@ class _Editor(_Controls):
         self.sequence()
         _require(self.peek() == ("END_PROGRAM" if programs else ""))
         self.mark_writes()
+        self.wrap_limits()
         for i, n in enumerate(self.networks):
             end = n["end"]
             tail = self.source[end:].split("\n", 1)[0]
@@ -477,6 +500,114 @@ def _insert(model, item, value):
     return model.replace(at, at, model.newline + indent + value)
 
 
+def _wrap_headers(model, rows, kind, fields, indent):
+    """Generate only the new control tokens. Validate before interpolating."""
+    _check(type(kind) is str and kind in _CONTROLS and type(fields) is dict,
+           "请选择有效的控制结构和字段。")
+    required = ({"counter", "from", "to"} if kind == "FOR" else
+                {"selector", "labels"} if kind == "CASE" else {"condition"})
+    _check(fields.keys() == required or (kind == "FOR" and fields.keys() == required | {"by"}),
+           "控制字段缺失或多余。")
+    _check(all(type(value) is str and 0 < len(value.strip()) <= 2048 for value in fields.values()),
+           "控制字段不能为空且最长 2048 个字符。")
+    values = {key: value.strip() for key, value in fields.items()}
+    for value in values.values():
+        _check(value == _Model(value).code and not re.search(r"[{};\x00]|\*\)", value),
+               "控制字段不能包含注释、指令、字符串或附加语句。")
+    if kind in _LOOPS:
+        _check(not any(n["target"] == "EXIT" for n in rows), "新增循环会改变现有 EXIT 的退出层级。")
+    if kind == "FOR":
+        name = values["counter"].upper()
+        integer = model.assignable_type(name)
+        _check(_IDENT.fullmatch(name) and name not in _RESERVED and integer in _INTEGERS
+               and model.writable(name) and not model._counter(rows[0], name),
+               "FOR 计数器须为已声明的可写整数，且不能重用外层计数器。")
+        _check(all(name not in (n["target"], *n.get("outputs", {}).values()) for n in rows),
+               "所选网络会写入 FOR 计数器。")
+        for key in values.keys() - {"counter"}:
+            model.check_value(values[key], integer)
+        step = ""
+        if "by" in values:
+            parser = _Model(values["by"])
+            parser.inherit_types(model)
+            parser.expression()
+            _check(parser._term.integer not in (None, 0), "FOR 步长须为非零整数字面量。")
+            step = " BY " + values["by"]
+        header = f"FOR {values['counter']} := {values['from']} TO {values['to']}{step} DO"
+        return header, "END_FOR;"
+    if kind == "CASE":
+        model.check_value(values["selector"], "INTEGER")
+        parser = _Model(values["labels"])
+        try:
+            _intervals(parser)
+            _require(not parser.peek())
+        except _Unsupported:
+            raise ValueError("CASE 标签须为互不重叠的整数或有序区间。") from None
+        return f"CASE {values['selector']} OF{model.newline}{indent}{values['labels']}:", "END_CASE;"
+    condition = values["condition"]
+    model.check_value(condition, "BOOL")
+    if kind == "REPEAT":
+        return "REPEAT", f"UNTIL {condition} END_REPEAT;"
+    return (f"IF {condition} THEN", "END_IF;") if kind == "IF" else (
+        f"WHILE {condition} DO", "END_WHILE;")
+
+
+def _tail_comment_end(source, end):
+    """Keep a same-line comment on its original statement, even for nested (* *)."""
+    while True:
+        pos = _LINE_SPACE.match(source, end).end()
+        if source.startswith("//", pos):
+            match = _LINE_BREAK.search(source, pos)
+            return match.start() if match else len(source)
+        if not source.startswith("(*", pos):
+            return end
+        depth = 0
+        for token in _COMMENT_MARK.finditer(source, pos):
+            depth += 1 if token[0] == "(*" else -1
+            if not depth:
+                end = token.end()
+                break
+        else:
+            raise ValueError("尾注没有闭合，请先检查 ST。")
+
+
+def _wrap(model, n, edit):
+    first, last = n["id"], edit.get("last", n["id"])
+    _check(n["wrap_last"] is not None and type(last) is int and first <= last <= n["wrap_last"],
+           "仅可包裹同层连续可编辑语句，不能跨越分支、保留区或层数上限。")
+    rows = model.networks[first:last + 1]
+    source, nl = model.source, model.newline
+    a, b = n["start"], rows[-1]["wrap_end"]
+    indent = re.match(r"[ \t]*", source[source.rfind("\n", 0, a) + 1:a]).group()
+    unit = "\t" if "\t" in indent else " " * (len(indent) if 0 < len(indent) < 4 else 4)
+    kind = edit.get("kind")
+    header, footer = _wrap_headers(model, rows, kind, edit.get("fields"), indent + unit)
+    extra = unit * (2 if kind == "CASE" else 1)
+    # Insert indentation only before a statement, never inside its original
+    # text, a multiline comment or a quoted literal. Preserve same-line gaps.
+    body = [n["text"]]
+    for previous, current in zip(rows, rows[1:]):
+        gap = source[previous["end"]:current["start"]]
+        body.append(gap)
+        if "\n" in gap and not gap.rsplit("\n", 1)[1].strip():
+            body.append(extra)
+        body.append(current["text"])
+    body.append(source[rows[-1]["end"]:b])
+    result = source[:a] + header + nl + indent + extra + "".join(body) + nl + indent + footer + source[b:]
+
+    updated, _ = _read(result)
+    _check(len(model.networks) == len(updated.networks), "无法确认包裹后的网络边界或控制字段。")
+    for old, new in zip(model.networks, updated.networks, strict=True):
+        inside = first <= old["id"] <= last
+        expected = [c["kind"] for c in old["controls"]] + ([kind] if inside else [])
+        _check(new["text"] == old["text"] and [c["kind"] for c in new["controls"]] == expected,
+               "新增结构改变了原语句或相邻分支，请检查范围和字段。")
+        if inside:
+            _check(new["editable"] and all(f["editable"] for f in new["controls"][-1]["fields"]),
+                   "新增结构包含无法验证的控制字段或写入目标。")
+    return result
+
+
 def _replace_island(model, n, value):
     """Validate a standalone statement list, then reparse it in its actual arm.
 
@@ -591,7 +722,7 @@ def apply_edit(source: str, edit: dict) -> str:
 
     edit uses zero-based network, path and contact IDs from analyze(). An
     optional source_sha256 rejects stale edits (required for retained ST
-    replacements). See docs/usage/EDIT_MODEL.md
+    replacements and wrapping a range). See docs/usage/EDIT_MODEL.md
     for operations and limitations. Invalid/ambiguous edits raise ValueError
     before returning any text. No I/O, device commands or compiler calls.
     """
@@ -610,6 +741,9 @@ def apply_edit(source: str, edit: dict) -> str:
                and (op == "insert" or ";" not in value),
                "图形编辑不接受注释、指令、字符串或额外语句。")
     networks = model.networks
+    if op == "wrap":
+        _check("source_sha256" in edit, "新增控制结构需要原始源码摘要，请刷新图形。")
+        return _wrap(model, _index(i, networks, "网络"), edit)
     if op == "island":
         _check("source_sha256" in edit, "替换 ST 块需要原始源码摘要，请刷新图形。")
         return _replace_island(model, _index(i, networks, "网络"), value)

@@ -166,12 +166,14 @@ function drawContact(c,x,y) {
 }
 function drawCoil(r,x,y,total) {
   const v = r.dynamic_target?null:value(r.target), letter = ({set:"S",reset:"R"})[r.kind] || "";
-  const state = tone(letter ? total : v);
+  // A later network may overwrite this same output in the same scan.
+  // Only the path energizes the symbol. The caption is the final reading.
+  const state = tone(total);
   return element(r.target, `<g transform="translate(${x} ${y})">` +
     '<rect x="-29" y="-32" width="58" height="66" fill="transparent"/>' +
     label(0,-19,r.target,"label "+picked(r.target)) +
     `<path class="symbol ${state}" d="M-8 -12Q-23 0 -8 12 M8 -12Q23 0 8 12"/>` +
-    label(0,4,letter,state)+label(0,28,(letter?"末值 ":"")+text(v,r.target),tone(v))+"</g>",r.text);
+    label(0,4,letter,state)+label(0,28,"末值 "+text(v,r.target),tone(v))+"</g>",r.text);
 }
 
 // Show actual block pins, including the elapsed time and state accumulated by
@@ -255,7 +257,7 @@ function drawing(r, available) {
     html+='<g data-action="target">'+label(target,cy+16,text(result,r.target),tone(result))+"</g>";
   } else {
     html+=wire(end,cy,target-15,cy,total)+'<g data-coil="">'+drawCoil(r,target,cy,total)+"</g>";
-    html+=wire(target+15,cy,right,cy,r.kind==="coil"?(r.dynamic_target?null:value(r.target)):total);
+    html+=wire(target+15,cy,right,cy,total);
     if (r.guard_paths) {
       const enable = power(r.guard_paths);
       html+=label(left+9,14,"EN "+text(enable),tone(enable),"start");
@@ -278,7 +280,10 @@ function executions(n,prefix) {
   const partial=currentFrame.trace_dropped>0;
   if (!events.length && partial) return "";
   let caption=events.length?(partial?"至少 ":"")+"执行 "+events.length+" 次":"未执行";
-  if (events.length>1 && site.kind==="assign") {
+  if (events.length===1 && site.kind==="assign" && known(events[0].values[site.target])
+      && events[0].values[site.target]!==value(site.target)) {
+    caption+=" · 写入 "+text(events[0].values[site.target],site.target);
+  } else if (events.length>1 && site.kind==="assign") {
     const series=events.map(e=>text(e.values[site.target],site.target));
     caption+=" · "+(series.length>5?[...series.slice(0,2),"…",...series.slice(-2)]:series).join(" → ");
   }
@@ -385,6 +390,16 @@ function events(frame) {
 }
 
 function render(locate=false) {
+  // Keep the source of a native drag in the DOM, freezing the *whole* frame.
+  // Invalid or replaced samples always take priority over a pending gesture.
+  if (editor?.dragging()) {
+    if (quality==="running" || quality==="replay") {
+      $("status").textContent="拖动中 · 画面已冻结";
+      $("status").className="";
+      return;
+    }
+    editor.cancelDrag();
+  }
   const frame = healthy() || !following ? frames[index] : null;
   currentFrame=frame;
   hasSample = !!frame;
@@ -428,7 +443,7 @@ function render(locate=false) {
   $("play").innerHTML = `<svg viewBox="0 0 24 24"><path d="${active?"M6 5h4v14H6zm8 0h4v14h-4z":"M7 4v16l13-8z"}"/></svg>`;
   const focused = document.activeElement;
   const scroll = [...plot.querySelectorAll(".drawing")].map(d=>d.scrollLeft);
-  if (!editor?.dragging()) signals();
+  signals();
   inspect();
   if (editor) {
     editor.paint(tab==="edit",locate);
@@ -506,7 +521,21 @@ $("details").onclick = ()=>{
     (replay?"回放每 500 ms 前进一扫描，底栏时间为 IEC 虚拟时间。":"仅保留浏览器最近 300 帧，采样间可能漏掉短脉冲。");
   $("identity").showModal();
 };
+// Apply the producer's live-sample age limit in the browser too. In a
+// background tab timers can be delayed. Recheck on return and count transport
+// time conservatively, even when the next HTTP response has not arrived yet.
+let expiresAt=0,expiryTimer;
+function expireSample() {
+  if (!expiresAt || quality!=="running") return;
+  clearTimeout(expiryTimer);
+  const left=expiresAt-Date.now();
+  if (left>0) expiryTimer=setTimeout(expireSample,left);
+  else ingest({status:"stale-unverified",frame:null});
+}
+document.addEventListener("visibilitychange",expireSample);
+window.addEventListener("pageshow",expireSample);
 function ingest(item) {
+  clearTimeout(expiryTimer); expiresAt=0;
   if (data.editor?.live && item.run_id && (item.run_id!==data.run_id || item.source_sha256!==data.source_sha256)) {
     pause(); historyFrames.length=0; frames=[]; index=0; following=true;
     quality="replaced"; data.warnings.unshift("运行会话已更新，请导出未保存的草稿并刷新页面。");
@@ -514,6 +543,14 @@ function ingest(item) {
   }
   quality = item.status;
   age = item.age_ms || 0;
+  if (quality==="running") {
+    const budget=Math.max(500,3*(data.runtime_sample_ms || data.interval_ms));
+    if (!item.frame || age>=budget) quality="stale-unverified";
+    else {
+      expiresAt=Date.now()+budget-age;
+      expiryTimer=setTimeout(expireSample,budget-age);
+    }
+  }
   if (item.frame && healthy()) {
     const prev = historyFrames.at(-1);
     if (!prev || prev.scan!==item.frame.scan) {
@@ -526,12 +563,15 @@ function ingest(item) {
   render();
 }
 async function poll() {
+  const started=Date.now();
   const abort = new AbortController();
   const timeout = setTimeout(()=>abort.abort(),Math.max(1000,data.interval_ms*2));
   try {
     const res = await fetch("sample",{cache:"no-store",signal:abort.signal});
     if (!res.ok) throw new Error("sample unavailable");
-    ingest(await res.json());
+    const item=await res.json();
+    item.age_ms=(item.age_ms || 0)+Math.max(0,Date.now()-started);
+    ingest(item);
   } catch {
     ingest({status:"offline"});
   } finally { clearTimeout(timeout); }

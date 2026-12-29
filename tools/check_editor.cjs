@@ -121,6 +121,13 @@ async function checkControl(page) {
   await page.waitForFunction(()=>document.getElementById("ednote").textContent.includes("所测接口值一致"),null,{timeout:60000});
   assert.match(await page.locator("#ednote").innerText(), /22 次扫描 · 11 个接口/);
   assert.match(await row.locator(".ran").innerText(), /执行 3 次 · 120 → 350 → 700/);
+  // VALID is reset before the CASE and written again after the CASE.
+  // The first coil stays de-energized even though its final value is 1.
+  const cleared=page.locator('#draftgraph [data-id="8"]');
+  assert.match(await cleared.locator(".ran").innerText(), /写入 0/);
+  assert.match(await cleared.locator("[data-coil]").textContent(), /末值 1/);
+  assert.equal(await cleared.locator("[data-coil] .symbol.off").count(),1);
+  assert.equal(await cleared.locator(".wire").last().getAttribute("class"),"wire off");
   assert.equal(await page.locator("#draftgraph .jump").count(),2);
   assert.equal(await page.locator("#unknownOnly").innerText(),"未知 0");
   await page.click("#unknownOnly");
@@ -151,6 +158,28 @@ async function checkControl(page) {
   await draft.fill(source.replace("1 TO 3 DO","1 TO 2 DO"));
   page.once("dialog",dialog=>dialog.accept());
   await page.locator("#xml").setInputFiles({name:"program.ld.json",mimeType:"application/json",buffer:readFileSync(path)});
+  await page.waitForFunction(s=>document.getElementById("draft").value===s,source);
+  // Combine two same-scope assignments directly in the graphic editor.
+  await page.click('#numbers [data-line="31"]');
+  await page.click("#wrap");
+  await page.selectOption("#wrapLast","5");
+  assert.equal(await page.locator('#wrapLast option[value="9"]').count(),0);
+  await page.selectOption("#wrapKind","FOR");
+  await page.fill("#w_counter","IDX");
+  await page.fill("#w_from","1");
+  await page.fill("#w_to","2");
+  await page.fill("#w_by","0");
+  await page.waitForFunction(()=>document.getElementById("wrapPreview").textContent.includes("非零"));
+  assert.equal(await draft.inputValue(),source);
+  await page.fill("#w_by","1");
+  await page.waitForFunction(()=>document.getElementById("wrapPreview").textContent.includes("END_FOR;"));
+  const preview=await page.locator("#wrapPreview").textContent();
+  assert.match(preview,/FOR IDX := 1 TO 2 BY 1 DO\s+COUNTED := 0;\s+TOTAL_G := 0;\s+END_FOR;/);
+  await page.click('#editform [type="submit"]');
+  await page.waitForFunction(p=>document.getElementById("draft").value.includes(p),preview);
+  await page.click("#verify");
+  await page.waitForFunction(()=>document.getElementById("ednote").textContent.includes("105/105"),null,{timeout:60000});
+  await page.click("#undo");
   await page.waitForFunction(s=>document.getElementById("draft").value===s,source);
 }
 
@@ -193,6 +222,26 @@ async function checkLive(page, receipt) {
   assert.equal(Number(await page.locator(point).innerText()), scan * 3);
   assert.equal(await page.locator("#linewatch .value").innerText(), "COUNTER = "+scan*3);
   await page.click("#play");
+  // A delayed fetch must not keep an old frame looking live. A drag normally
+  // freezes the DOM but may never prevent removal of unverified observations.
+  let resume;
+  const hold=new Promise(resolve=>{resume=resolve;});
+  const pending=page.waitForRequest("**/sample");
+  await page.route("**/sample", async route=>{
+    const response=await route.fetch();
+    await hold;
+    await route.fulfill({response});
+  },{times:1});
+  await pending;
+  await page.locator('.point[data-key="COUNTER"]').evaluate(el=>
+    el.dispatchEvent(new DragEvent("dragstart",{bubbles:true,dataTransfer:new DataTransfer()})));
+  assert.match(await page.locator("#status").innerText(),/拖动中/);
+  await page.waitForFunction(()=>document.getElementById("status").textContent.includes("数据过期"));
+  assert.equal(await page.locator(point).innerText(),"未知");
+  assert.equal(await page.locator("#linewatch .value").innerText(),"COUNTER = 未知");
+  assert.equal(await page.locator("#draftgraph .ran").count(),0);
+  resume();
+  await page.waitForFunction(active);
   await page.context().setOffline(true);
   await page.waitForFunction(sel => document.querySelector(sel).textContent === "未知", point);
   assert.equal(await page.locator("#linewatch .value").innerText(), "COUNTER = 未知");

@@ -150,6 +150,9 @@ def _local_reader(data, backend, run_id):
                 or report["run_id"] != run_id):
             raise ValueError("run source, session or signals differ from the selected project")
         if report["bundle_integrity"] == "verified" and "build_hash" not in data:
+            # A read-only --run-id viewer can poll at a different rate than
+            # the original runtime. Expire samples at the producer's limit.
+            data["runtime_sample_ms"] = report.get("sample_interval_ms", data["interval_ms"])
             data.update(vr._hashes(report), trace_sites=report.get("trace_sites"), watch_types=report["watch_types"],
                         watch_limited=report.get("watch_limited", False), omitted=report.get("watch_omitted", 0))
         if not report["ok"] or report["bundle_integrity"] != "verified":

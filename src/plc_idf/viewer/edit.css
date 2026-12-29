@@ -21,7 +21,16 @@
 .panehead strong {font-weight:600; color:var(--ink); overflow:hidden; white-space:nowrap; text-overflow:ellipsis}
 .panehead b {font:700 12px var(--mono); color:var(--blue); letter-spacing:.4px}
 #ldside .panehead b {color:var(--green)}
-#insert {color:var(--blue)}
+#insert,#wrap {color:var(--blue)}
+#ldside .panehead {container-type:inline-size; gap:5px}
+@container (max-width:440px) {
+  #ldside .panehead strong,#rungcount {display:none}
+  #ldside .panehead #unitPick {min-width:0; flex-shrink:1}
+}
+@container (max-width:240px) {
+  #ldside .panehead b {display:none}
+  #ldside .panehead button {font-size:11px; padding:3px}
+}
 #position,#rungcount {font:12px var(--mono); white-space:nowrap}
 .editorwrap {position:relative; min-height:0; display:flex; flex:1; background:#fcfdff}
 #numbers,#draft,#highlight {font:13px/var(--line) var(--mono); white-space:pre; padding:10px 12px 50px; tab-size:4; margin:0; font-variant-ligatures:none; letter-spacing:0; border:0}
@@ -71,6 +80,13 @@
 #cancel {background:#e9eff4; color:var(--ink)}
 #formerror {color:#9c4221; overflow-wrap:anywhere; font-size:13px}
 #editModal p {font-size:13px}
+#wrapFields,.wrap-range {display:grid; grid-template-columns:1fr 1fr; gap:12px}
+#editModal :is(#wrapFields,.wrap-range) label {min-width:0; margin:12px 0 0}
+#editModal :is(#wrapFields,.wrap-range) :is(input,select) {min-width:0}
+#editModal #wrapFields label:only-child {grid-column:1 / -1}
+#wrapPreview {background:#f4f8fc; border-left:3px solid var(--blue); white-space:pre-wrap; overflow-wrap:anywhere;
+  font:13px/1.6 var(--mono); padding:10px 12px; max-height:25vh; overflow:auto; margin-block:9px}
+#wrapHelp {color:var(--muted); line-height:1.55}
 @media(max-width:1100px){
   body:has(#studio:not([hidden])) {--dock:222px}
   #studio button {padding:4px 6px; font-size:12px}

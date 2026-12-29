@@ -54,6 +54,8 @@ function createEditor() {
     $("restartLocal").title=changed()?"先保存 ST 再重新编译":"以初始状态重新启动本机程序";
     $("verify").textContent=busy?"验证中…":"验证草稿";
     $("insert").disabled=locked || !synced() || !(row()?.can_insert || model?.can_insert);
+    $("wrap").disabled=locked || !synced() || row()?.wrap_last==null;
+    $("wrap").title=$("wrap").disabled?"请先选择可编辑的同层网络":"将当前及后续同层网络放进条件分支或循环";
     $("import").disabled=$("reload").disabled=locked;
     $("rungcount").textContent=synced()?model.networks.length+" 个网络":"";
     if (tab==="edit") $("explanation").textContent=data.mode==="offline"?"离线编辑 · 当前未接入采样":
@@ -138,7 +140,7 @@ function createEditor() {
   function controls() {
     const n=row(), c=atom();
     state();
-    if (!synced() || !n) {props.textContent="可直接编辑 ST，也可导入 PLCopen LD 文件。";return;}
+    if (!synced() || !n) {props.textContent="可直接编辑 ST，也可导入 PLCopen XML 或结构化 LD 文件。";return;}
     const tools=[];
     function add(id,caption,when=true) {
       if (when) tools.push(`<button data-op="${id}">${caption}</button>`);
@@ -285,6 +287,64 @@ function createEditor() {
     return `<label>${label}<select id="${id}">${items.map(([k,caption])=>
       `<option value="${esc(k)}" ${k===current?"selected":""}>${esc(caption)}</option>`).join("")}</select></label>`;
   }
+  function wrapRequest() {
+    const fields={};
+    for (const el of $("wrapFields").querySelectorAll("input")) {
+      if (el.value.trim()) fields[el.id.slice(2)]=el.value.trim();
+    }
+    return {op:"wrap",kind:$("wrapKind").value,last:Number($("wrapLast").value),fields};
+  }
+  function setupWrap(n,names,bits) {
+    // Use the same pure source operation for preview and application. A late
+    // response must never replace a new range, an error or a later dialog.
+    const panel=$("wrapFields"),preview=$("wrapPreview"),kind=$("wrapKind");
+    const integers=names.filter(k=>/^U?[SD]?INT$/.test(model.types[k]));
+    const counters=integers.filter(k=>/^[A-Z_]\w*$/.test(k) && model.writable.includes(k) &&
+      !n.controls.some(c=>c.counter===k));
+    let timer,seq=0;
+    function update() {
+      const request=++seq;
+      clearTimeout(timer);
+      $("formerror").textContent="";
+      preview.textContent="填好参数后可在这里预览 ST。";
+      if (panel.querySelector(":invalid")) return;
+      const source=input.value,edit=wrapRequest();
+      const tail=Array.from(source).length-model.networks[edit.last].wrap_end;
+      const current=()=>seq===request && preview.isConnected && $("editModal").open &&
+        !locked && input.value===source;
+      timer=setTimeout(async ()=>{
+        if (!current()) return;
+        try {
+          const result=await call("change",{source,unit,edit:{...edit,network:n.id,source_sha256:model.source_sha256}});
+          if (current()) preview.textContent=Array.from(result.source).slice(n.start,tail?-tail:undefined).join("");
+        } catch(e) {
+          if (current()) preview.textContent=e.message;
+        }
+      },180);
+    }
+    kind.onchange=()=>{
+      const what=kind.value;
+      if (what==="FOR") {
+        panel.innerHTML=field("计数变量","w_counter","",counters)+field("步长（默认 1）","w_by","")+
+          field("起始值","w_from","",integers)+field("终止值","w_to","",integers);
+        $("w_by").required=false;
+      } else if (what==="CASE") {
+        panel.innerHTML=field("整数选择表达式","w_selector","",integers)+field("分支标签","w_labels","");
+        $("w_labels").placeholder="如 0, 2..4";
+      } else {
+        panel.innerHTML=field(what==="REPEAT"?"退出条件（UNTIL）":"执行条件（BOOL）","w_condition","",bits);
+      }
+      $("wrapHelp").textContent={
+        IF:"条件成立时执行所选网络。",CASE:"仅当选择值匹配标签时执行所选网络。",
+        FOR:"请使用可写整数变量和非零整数步长，核对步长方向、计数范围和数组边界。",
+        WHILE:"先判断再执行。请确认循环体能让条件变为假。",
+        REPEAT:"至少执行一次。请确认循环体能让退出条件变为真。"
+      }[what];
+      update();
+    };
+    panel.oninput=$("wrapLast").onchange=update;
+    kind.onchange();
+  }
   function edit(id,regionIndex=0) {
     if (locked || !synced()) return;
     const n=row(), c=atom();
@@ -295,12 +355,20 @@ function createEditor() {
     const names=Object.keys(model.types);
     const bits=[...names.filter(name=>model.types[name]==="BOOL"),
       ...keys.filter(k=>types.get(k)==="BOOL" && k.startsWith(prefix())).map(k=>k.slice(prefix().length))];
-    const titles={target:"修改赋值目标",rhs:"修改赋值表达式",guard:"编辑分支条件",pin:"编辑功能块引脚",
+    const titles={target:"修改赋值目标",rhs:"修改赋值表达式",guard:"编辑分支条件",pin:"编辑功能块引脚",wrap:"添加分支或循环",
       control:"修改 "+(n?.controls?.[level]?.kind||"")+" 控制条件",jump:"修改控制跳转",island:"编辑保留的 ST 块",
       replace:"替换触点",series:"串联触点",parallel:"并联支路",insert:"插入网络",coil:"转换为锁存线圈"};
     $("modalTitle").textContent=titles[id];
     let form="";
-    if (id==="control") {
+    if (id==="wrap") {
+      if (n?.wrap_last==null) return;
+      const range=model.networks.slice(n.id,n.wrap_last+1).map(r=>[String(r.id),
+        (r===n?"仅网络 "+pad(n.id+1):"网络 "+pad(n.id+1)+" – "+pad(r.id+1))+" · "+r.target]);
+      form='<div class="wrap-range">'+select("控制结构","wrapKind",[["IF","IF 条件"],["CASE","CASE 选择"],
+        ["FOR","FOR 计数循环"],["WHILE","WHILE 循环"],["REPEAT","REPEAT 循环"]])+
+        select("同层网络范围","wrapLast",range)+'</div><div id="wrapFields"></div>'+
+        '<p id="wrapHelp"></p><pre id="wrapPreview" aria-label="生成的 ST 预览" aria-live="polite"></pre>';
+    } else if (id==="control") {
       const region=n.controls[level];
       const choices=region.fields.filter(f=>f.editable).map(f=>[f.key,f.label]);
       form=select("控制字段","controlField",choices)+field("新值","arg","")+
@@ -329,6 +397,7 @@ function createEditor() {
     }
     $("fields").innerHTML=form;
     $("formerror").textContent="";
+    if (id==="wrap") setupWrap(n,names,bits);
     if (id==="island") $("arg").value=n.text;
     if (id==="control") {
       const update=()=>{
@@ -350,10 +419,11 @@ function createEditor() {
       $("arg").parentNode.firstChild.textContent=raw?"单条 ST（含分号）":"导通条件或表达式";
     };
     $("editModal").showModal();
-    const focus=$("dest")||$("arg");focus.focus();focus.select?.();
+    const focus=$("wrapKind")||$("dest")||$("arg");focus.focus();focus.select?.();
   }
   $("editform").onsubmit=e=>{
     e.preventDefault();
+    if (op==="wrap") return change(wrapRequest());
     let value=$("arg").value.trim();
     if ($("invert")?.checked) value="NOT ("+value+")";
     if (op==="insert") {
@@ -365,6 +435,7 @@ function createEditor() {
     change({op,value,pin:$("pinname")?.value,level,field:$("controlField")?.value});
   };
   $("cancel").onclick=()=>$("editModal").close();
+  $("wrap").onclick=()=>edit("wrap");
   $("insert").onclick=()=>edit("insert");
   props.onclick=e=>{const id=e.target.closest("[data-op]")?.dataset.op;if(id) edit(id);};
   const slotOf=e=>{
@@ -389,6 +460,7 @@ function createEditor() {
     dragging=num?{network:Number(num.parentElement.dataset.id)}:{key:symbol.dataset.key};
     e.dataTransfer.effectAllowed=num?"move":"copy";
     e.dataTransfer.setData("text/plain",dragging.key??String(dragging.network));
+    if (quality==="running" || quality==="replay") render();
   }
   graph.ondragstart=dragBegin;
   $("signals").ondragstart=dragBegin;
@@ -400,6 +472,9 @@ function createEditor() {
   };
   graph.ondrop=e=>{
     e.preventDefault(); const from=dragging;dragging=null;undrop();
+    // Replacing a drag source while applying a drop can suppress dragend.
+    // Resume even for a drop outside the selected instance.
+    if (from) queueMicrotask(()=>render());
     const to=e.target.closest("[data-id]")?.dataset.id;
     if (!from || to==null) return;
     if (!from.key) {if (from.network!==Number(to)) change({network:from.network,op:"move",to:Number(to)});return;}
@@ -410,7 +485,8 @@ function createEditor() {
     const action=pin?"pin":coil?"target":slot?"replace":e.shiftKey?"parallel":atom()?"series":"rhs";
     change({op:action,value:slot && atom()?.negated?"NOT "+from.key:from.key,pin});
   };
-  document.addEventListener("dragend",()=>{dragging=null;undrop();});
+  function cancelDrag() {dragging=null;undrop();}
+  document.addEventListener("dragend",()=>{cancelDrag();render();});
   input.onscroll=syncScroll;
   input.oninput=()=>{
     if (Date.now()-lastTyped>600 || future.length) remember(previous);
@@ -570,5 +646,5 @@ function createEditor() {
     } catch {note("无法检查磁盘版本，当前草稿已保留。",true);}
     finally {checking=false;}
   },1500);
-  return {paint,dragging:()=>!!dragging};
+  return {paint,dragging:()=>!!dragging,cancelDrag};
 }
