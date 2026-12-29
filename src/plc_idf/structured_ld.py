@@ -81,11 +81,11 @@ def _tokens(n):
     yield ";"
 
 
-def _parse(source):
+def _parse(source, editor=_Editor):
     _check(type(source) is str and "\x00" not in source and len(source.encode()) <= _LIMIT,
            "ST 必须是 128 KiB 内的文本。")
     _check(structural_st_text(source + "\n__end__").endswith("__end__"), "ST 注释或字符串未闭合。")
-    model = _Editor(source)
+    model = editor(source)
     model.strict_fragment = True
     try:
         model.build()
@@ -126,7 +126,12 @@ def export_graph(source: str) -> dict:
     may remain inside an explicit ST network. Ambiguous structures and limits
     raise ValueError. Does not compile or read/write a file.
     """
-    model = _parse(source)
+    return _export_graph(source)
+
+
+def _export_graph(source, editor=_Editor):
+    """Use the requested declaration environment for internal LD translation."""
+    model = _parse(source, editor)
     starts = [token.start() for token in model.tokens] + [len(source)]
     nodes, controls, flow = [], [], []
     slots, ids = {}, {}

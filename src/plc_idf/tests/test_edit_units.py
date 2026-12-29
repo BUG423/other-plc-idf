@@ -116,7 +116,7 @@ def test_unresolved_or_unsupported_selection_never_reverts_to_another_unit(unit)
         apply_unit_edit(COMPOSITES, {**_TOGGLE, "source_sha256": analyze_unit(COMPOSITES)["source_sha256"]}, unit)
 
 
-def test_unsupported_signatures_functions_and_uninstantiated_declarations_are_not_units():
+def test_function_ids_are_distinct_from_instances_and_unsupported_declarations_are_not_units():
     source = """FUNCTION F : BOOL
 VAR_INPUT A: BOOL; END_VAR F := A;
 END_FUNCTION
@@ -131,7 +131,8 @@ VAR M: Mutable; A: BOOL; END_VAR
 A := F(A);
 END_PROGRAM"""
     result = analyze_unit(source)
-    assert [unit["id"] for unit in result["units"]] == [""]
+    assert [unit["id"] for unit in result["units"]] == ["", "@F"]
+    assert analyze_unit(source, "@F")["networks"][0]["target"] == "F"
     for path in ("F", "M", "UNUSED"):
         with pytest.raises(ValueError):
             analyze_unit(source, path)

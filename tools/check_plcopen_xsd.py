@@ -2,7 +2,7 @@
 """Offline TC6 2.01 XSD regression check, independent of the PLC-IDF runtime.
 
 Pass an original local PLCopen XSD and, optionally, UTF-8 XML files. Default
-checks cover the public Boolean, extended and typed emitters. The checker calls
+checks cover the Boolean, extended, typed and control-flow emitters. The checker calls
 xmllint with networking disabled. No SDK installation, device or PLC execution
 is involved. See docs/usage/PLCOPEN_XSD.md for the pinned schema source.
 """
@@ -25,6 +25,7 @@ SCHEMA_SHA256 = "591b92ba65018a77c32ab9e606abf27bd810cb1f7761d972a85689531c51e20
 def _examples():
     sys.path.insert(0, str(ROOT / "src"))
     from plc_idf.ladder import export_ladder
+    from plc_idf.plcopen_ld import export_flow
 
     base = ROOT / "examples/open_linux"
     boolean = (base / "boolean_ladder/main.st").read_text(encoding="utf-8")
@@ -46,6 +47,24 @@ def _examples():
         ("typed-blocks", motor, {"typed": True}), ("typed-numbers", numeric, {"typed": True}),
     ):
         yield label, export_ladder(source, **options)["xml"].encode("utf-8")
+    structured = (base / "structured/main.st").read_text(encoding="utf-8")
+    yield "structured-flow", export_flow(structured)["xml"].encode("utf-8")
+    helpers = """FUNCTION Twice : INT
+        VAR_INPUT Amount : INT; END_VAR
+        Twice := Amount * 2;
+        END_FUNCTION
+        FUNCTION_BLOCK Worker
+        VAR_INPUT Amount : INT; END_VAR
+        VAR_OUTPUT Total : INT; END_VAR
+        Total := Twice(Amount);
+        END_FUNCTION_BLOCK
+        PROGRAM MAIN
+        VAR_INPUT Amount : INT; END_VAR
+        VAR_OUTPUT Total : INT; END_VAR
+        VAR First : Worker; END_VAR
+        First(Amount := Amount, Total => Total);
+        END_PROGRAM"""
+    yield "multi-pou", export_flow(helpers)["xml"].encode("utf-8")
 
 
 def _validate(tool, schema, label, data):

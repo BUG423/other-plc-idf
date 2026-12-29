@@ -257,11 +257,11 @@ class Document:
         Local projects can declare inputs and outputs outside ST in the SDK
         manifest. Preserve these explicit directions on exchange.
         """
-        from .typed_ladder import export_typed
+        from .plcopen_ld import export_plcopen
         signals = None
         if self.manifest["schema_version"] == 2:
             signals = self.manifest.get("signals", vr.LEGACY_SIGNALS)
-        return export_typed(text, signals=signals)["xml"]
+        return export_plcopen(text, signals=signals)["xml"]
 
     def dispatch(self, body):
         """Run one allowlisted editor action on a supplied draft, returning JSON data."""

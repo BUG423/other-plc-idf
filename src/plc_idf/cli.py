@@ -142,6 +142,8 @@ def build_parser() -> argparse.ArgumentParser:
     formats = action.add_mutually_exclusive_group()
     formats.add_argument("--extended", action="store_true",
                          help="Ordered Boolean networks, XOR, self-hold and conditional set/reset")
+    formats.add_argument("--plcopen", action="store_true",
+                         help="TC6 XML / SVG including typed data, branches, jumps and loops")
     formats.add_argument("--typed", action="store_true",
                          help="Typed IEC operations, stateful blocks and periodic task")
     formats.add_argument("--structured", action="store_true",
@@ -373,7 +375,7 @@ def _cmd_ladder(args, cfg=None):
             raise ValueError("structured graphs retain the original program name")
         return _emit(args, export_graph_file(args.source, args.output_dir))
     result = export_files(args.source, args.output_dir, program_name=args.program_name,
-                          extended=args.extended, typed=args.typed)
+                          extended=args.extended, typed=args.typed, plcopen=args.plcopen)
     result.setdefault("ok", True)
     return _emit(args, result)
 

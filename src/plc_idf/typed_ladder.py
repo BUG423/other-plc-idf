@@ -198,7 +198,54 @@ class _Drawing:
                      for root in (self.root, self.svg))
 
 
-class _Program:
+class _TaskReader:
+    """Shared token cursor for an optional single periodic task."""
+
+    def __init__(self, suffix, original):
+        self.words = _TOKEN.findall(structural_st_text(suffix, reject_strings=True))
+        self.at, self.original = 0, original
+
+    def peek(self):
+        return self.words[self.at].upper() if self.at < len(self.words) else ""
+
+    def take(self, expected=None):
+        word = self.peek()
+        _require(word and (expected is None or word == expected),
+                 f"typed LD expected {expected or 'a token'}, found {word or 'end of input'}")
+        self.at += 1
+        return self.words[self.at-1]
+
+    def task(self):
+        if not self.peek():
+            return None
+        self.take("CONFIGURATION")
+        cfg = _name(self.take())
+        self.take("RESOURCE")
+        resource = _name(self.take())
+        self.take("ON")
+        self.take("PLC")
+        self.take("TASK")
+        task = _name(self.take())
+        for token in ("(", "INTERVAL", ":="):
+            self.take(token)
+        ms = _time_ms(self.take())
+        for token in (",", "PRIORITY", ":="):
+            self.take(token)
+        priority = self.take()
+        for token in (")", ";", "PROGRAM"):
+            self.take(token)
+        instance = _name(self.take())
+        self.take("WITH")
+        self.take(task.upper())
+        self.take(":")
+        self.take(self.original.upper())
+        for token in (";", "END_RESOURCE", "END_CONFIGURATION"):
+            self.take(token)
+        _require(not self.peek(), "only one periodic task and one program are supported")
+        return cfg, resource, task, instance, ms, priority
+
+
+class _Program(_TaskReader):
     def __init__(self, source, program_name, signals):
         _require(isinstance(source, str) and 0 < len(source.encode()) <= 128*1024,
                  "typed LD expects a nonempty ST program up to 128 KiB")
@@ -216,16 +263,6 @@ class _Program:
         self.serial = 0
         self.declarations(signals)
         self.user_fields = set(self.fields)
-
-    def peek(self):
-        return self.words[self.at].upper() if self.at < len(self.words) else ""
-
-    def take(self, expected=None):
-        word = self.peek()
-        _require(word and (expected is None or word == expected),
-                 f"typed LD expected {expected or 'a token'}, found {word or 'end of input'}")
-        self.at += 1
-        return self.words[self.at-1]
 
     def literal(self):
         sign = self.take() if self.peek() in ("+", "-") else ""
@@ -526,34 +563,6 @@ class _Program:
             self.take(";")
         _require(self.at > start, "empty LD body or arm")
 
-    def task(self):
-        if not self.peek():
-            return None
-        self.take("CONFIGURATION")
-        cfg = _name(self.take())
-        self.take("RESOURCE")
-        resource = _name(self.take())
-        self.take("ON")
-        self.take("PLC")
-        self.take("TASK")
-        task = _name(self.take())
-        for token in ("(", "INTERVAL", ":="):
-            self.take(token)
-        ms = _time_ms(self.take())
-        for token in (",", "PRIORITY", ":="):
-            self.take(token)
-        priority = self.take()
-        for token in (")", ";", "PROGRAM"):
-            self.take(token)
-        instance = _name(self.take())
-        self.take("WITH")
-        self.take(task.upper())
-        self.take(":")
-        self.take(self.original.upper())
-        for token in (";", "END_RESOURCE", "END_CONFIGURATION"):
-            self.take(token)
-        _require(not self.peek(), "only one periodic task and one program are supported")
-        return cfg, resource, task, instance, ms, priority
 
 
 def export_typed(source: str, program_name: str | None = None, *, signals=None) -> dict:

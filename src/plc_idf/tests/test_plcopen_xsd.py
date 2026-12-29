@@ -43,7 +43,8 @@ def test_all_export_modes_name_the_single_rail_output_only(options):
 def test_pinned_official_xsd_and_negative_control(tmp_path):
     check = [sys.executable, PROJECT / "tools/check_plcopen_xsd.py", "--schema", SCHEMA]
     run = subprocess.run(check, capture_output=True, timeout=60, check=True)
-    assert {"boolean", "extended", "typed-blocks", "typed-numbers"} <= set(json.loads(run.stdout)["checked"])
+    assert {"boolean", "extended", "typed-blocks", "typed-numbers", "structured-flow", "multi-pou"} <= set(
+        json.loads(run.stdout)["checked"])
     invalid = tmp_path / "missing-port-name.xml"
     xml = export_ladder(SOURCE)["xml"]
     invalid.write_text(xml.replace(' formalParameter=""', ''), encoding="utf-8")

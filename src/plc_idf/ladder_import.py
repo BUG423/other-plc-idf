@@ -147,11 +147,15 @@ def _project(xml):
     _only(root, "types", "instances")
     types = _one(root, "types")
     _only(types, "dataTypes", "pous")
-    _require(not types.findall("dataTypes/*"), "user-defined data types are unsupported")
+    if types.find("dataTypes") is not None:
+        _only(_one(types, "dataTypes"), "dataType")
     pous = _one(types, "pous")
     _only(pous, "pou")
-    pou = _one(pous, "pou")
-    _require(pou.get("pouType") == "program", "expected a single program POU")
+    programs = [node for node in pous if node.get("pouType") == "program"]
+    _require(len(programs) == 1 and len(pous) <= 64 and
+             all(node.get("pouType") in ("program", "function", "functionBlock") for node in pous),
+             "expected a single program and optional function or function block POUs")
+    pou = programs[0]
     _only(pou, "interface", "body")
     body = _one(pou, "body")
     _only(body, "LD")
@@ -732,10 +736,23 @@ def parse_ld(xml: str, *, program_name: str | None = None, cycle_ms: int | None 
     settings, period, missing = _task(root, original, cycle_ms)
     local = program_name is not None and name.upper() == "MAIN"
     config, resource, task, instance, priority = _LOCAL_TASK if local else settings
-    fields, mappings = _fields(_one(pou, "interface"), map_io)
+    interface = _one(pou, "interface")
+    multiple = len(root.findall("types/pous/pou")) > 1
+    flow = (multiple or any(node.tag in {"label", "jump", "return"} for node in ld)
+            or bool(root.findall("types/dataTypes/dataType"))
+            or interface.find(".//array") is not None)
+    if multiple:
+        from .plcopen_pous import read_pous
+        header, fields, mappings, statements, count = read_pous(root, pou, ld, name, map_io)
+    elif flow:
+        from .plcopen_ld import read_flow
+        header, fields, mappings, statements, count = read_flow(root, pou, ld, name, map_io)
+    else:
+        fields, mappings = _fields(interface, map_io)
+        graph = _Graph(ld, fields)
+        count = graph.render()
+        statements = graph.statements
     _require(name.upper() not in fields, "POU name collides with a variable")
-    graph = _Graph(ld, fields)
-    count = graph.render()
     lines = [f"(* PLCopen LD import. {period} ms scan, logical signals only, no RETAIN or physical mapping. *)",
              f"PROGRAM {name}"]
     result = {"name": name, "original_name": original, "cycle_ms": period,
@@ -748,14 +765,16 @@ def parse_ld(xml: str, *, program_name: str | None = None, cycle_ms: int | None 
     for label, scope in (("inputs", "VAR_INPUT"), ("outputs", "VAR_OUTPUT"), ("locals", "VAR")):
         members = [v for v in fields.values() if v.scope == scope]
         result[label] = {v.name: v.kind for v in members}
-        if not members:
+        if not members or flow:
             continue
         lines.append(scope)
         for field in members:
             initial = "" if field.initial is None else " := " + field.initial
             lines.append(f"    {field.name} : {field.kind}{initial};")
         lines.append("END_VAR")
-    lines.extend(["", *graph.statements, "END_PROGRAM", "",
+    if flow:
+        lines = [header.rstrip()]
+    lines.extend(["", *statements, "END_PROGRAM", "",
                   f"CONFIGURATION {config}", f"RESOURCE {resource} ON PLC",
                   f"    TASK {task} (INTERVAL := T#{period}ms, PRIORITY := {priority});",
                   f"    PROGRAM {instance} WITH {task} : {name};",
