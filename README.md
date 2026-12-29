@@ -6,7 +6,7 @@
 [![CI](https://github.com/BUG423/other-plc-idf/actions/workflows/software-tests.yml/badge.svg?branch=main)](https://github.com/BUG423/other-plc-idf/actions/workflows/software-tests.yml)
 [![License](https://img.shields.io/badge/License-PolyForm--Noncommercial--1.0.0-red)](LICENSE)
 
-参考 ESP-IDF 的 PLC 开发框架，在 Linux / macOS / WSL 中编写、构建和验证 ST，用梯形图、行内数值与时序图观察程序运行。内置本地流程不依赖厂商软件。
+参考 ESP-IDF 的 PLC 开发框架，在 Linux / macOS / WSL 中双向编辑 ST 与梯形图，编译并通过接口值、执行轨迹和时序图观察程序运行。内置本地流程不依赖厂商软件。
 
 ---
 
@@ -15,6 +15,7 @@
 ```mermaid
 flowchart LR
     DEV[开发者 / 终端 AI] --> APP[独立应用项目\nST + 项目清单 + 需求场景]
+    APP <--> EDIT[ST 与梯形图双向编辑]
     APP --> CLI[plcidf CLI]
     CLI --> LOCAL[内置 open-linux\nMatIEC → C → gcc/clang]
     LOCAL --> RUN[本地扫描运行时]
@@ -34,12 +35,15 @@ flowchart LR
 
 | 能力 | 当前实现 |
 | --- | --- |
-| 统一命令 | `init`、`check`、`build`、`clean`、`flash`、`run`、`stop`、`monitor`、`watch`、`doctor`、`verify`、`targets`、`toolchain`、`model`、`ladder` |
+| 统一命令 | `init`、`check`、`build`、`clean`、`flash`、`run`、`stop`、`monitor`、`watch`、`edit`、`doctor`、`verify`、`targets`、`toolchain`、`model`、`ladder` |
 | 独立应用 | 一个项目一个根目录，使用 `plcidf.json` 声明源码、任务和目标 |
 | 本地 ST 执行 | 固定版本 MatIEC 编译器，Linux / macOS 原生扫描运行时 |
 | 需求验收 | `verify` 编译并执行逐扫描输入与预期输出场景 |
 | 目标扩展 | schema3 项目适配器提供设备自己的构建、下装和监控实现 |
-| 只读监视 | 实时变量、功能块引脚、梯形图通路、ST 行内值、逐帧回放和时序图 |
+| 双向编辑 | ST 与梯形图共用草稿，支持触点、线圈、功能块引脚、变量拖放、网络排序和临时编译验证 |
+| 只读监视 | 实时接口、数组与结构体成员、嵌套功能块引脚、逐帧回放和时序图 |
+| 执行轨迹 | 本地编译可开启 `--trace`，按执行顺序查看支持的赋值与调用返回值 |
+| 图形导入 | 从受支持的 PLCopen XML 梯形图生成 ST 文件或独立本机项目 |
 | 图形导出 | 布尔 ST 可导出 SVG、PLCopen XML 和 JSON，扩展模式支持自锁、级联和置位复位 |
 | 模型读取 | 无需 MATLAB，静态检查 SLX 结构并提取其中的函数文本 |
 
@@ -70,6 +74,25 @@ plcidf toolchain --install --json
 
 首次运行需要编译上游源码，耗时数分钟；之后复用已校验的工具链。`plcidf doctor --json` 会报告主机平台、工具链来源和每个操作是否可用。
 
+### 双向编辑 ST 和梯形图
+
+```bash
+# 新建项目只需执行一次
+plcidf init projects/logic_lab --template motor
+plcidf -C projects/logic_lab edit --verify --trace
+```
+
+打开终端网址，点击触点切换常开常闭，或拖入其他变量。直接修改 ST 时，右侧梯形图自动更新。点击“验证草稿”可在临时工程内按原需求复验。保存只写工程 ST，不向 PLC 下装。
+
+![电机控制的 ST 和梯形图双向编辑](docs/assets/motor-edit.png)
+
+要实时查看持续变化的数值，使用计数器示例。编辑时保留原版本采样，保存后可显式切换到新本机实例。已有实例使用 `edit --run-id "$RUN_ID"`。详见[编辑与实时运行](docs/usage/EDIT.md)。
+
+```bash
+plcidf init projects/live_counter --template counter
+plcidf -C projects/live_counter edit --live --trace --duration 600 --sample-ms 150
+```
+
 ### 用梯形图查看 ST 运行状态
 
 ```bash
@@ -77,8 +100,6 @@ plcidf -C examples/open_linux/motor watch --verify
 ```
 
 打开终端打印的本机地址，点击 `MOTOR`。在第 3 帧，定时器只走了 40 ms，页面会指出 `STARTUP_DELAY.Q` 仍为 0。前进一帧，定时器到达 60 ms，电机输出变为 1。点击网络行号可跳到带数值的 ST，切换到时序图可对照每一帧。
-
-![电机示例在启动延时第 40 毫秒的只读回放](docs/assets/motor-watch.png)
 
 `--verify` 编译并回放本地场景。已有运行实例用 `watch --run-id "$RUN_ID"` 实时观测，已有验收报告用 `watch --replay`。通路按扫描末值推导，缺失、过期和断线数据明确标为未知。设备项目由可信适配器提供只读样本。详见[实时监视与回放](docs/usage/WATCH.md)。
 
@@ -163,6 +184,9 @@ docs/             架构、使用说明和能力边界
 | --- | --- |
 | [文档入口](docs/README.md) | 阅读顺序与接口导航 |
 | [架构与项目规范](docs/architecture.md) | SDK / 应用分离、schema3、适配器和完整命令流程 |
+| [双向编辑](docs/usage/EDIT.md) | 改图、改 ST、导入、草稿验收与实时切换 |
+| [复合变量及执行轨迹](docs/usage/TRACE.md) | 数组、结构体、嵌套实例和执行顺序 |
+| [梯形图 → ST](docs/usage/LD_IMPORT.md) | PLCopen 导入与离线地址转换 |
 | [实时监视与回放](docs/usage/WATCH.md) | 变量、功能块、通路、离线演示与设备接入 |
 | [ST → 梯形图](docs/usage/ST_TO_LADDER.md) | 支持语法、输出文件和验证范围 |
 | [协作规范](AGENTS.md) | 读算写铁律、交付节奏、目录和记录要求 |

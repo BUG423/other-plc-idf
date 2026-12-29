@@ -73,7 +73,7 @@ plcidf -C "$app" watch --run-id "$RUN_ID" --sample-ms 100
 
 - `signals.inputs/outputs` 最多共 64 个直接标量，支持 `BOOL/INT/DINT/UINT/UDINT/REAL`。本地 `sample.values` 的原有契约不变。
 - 新构建在扫描后读取 `MAIN` 额外的直接标量、`TIME` 以及标准块公开引脚，见 [采样定义](../../src/plc_idf/backends/watch.py)。包括 `R_TRIG/F_TRIG`、`TON/TOF/TP`、`CTU/CTD/CTUD`、`SR/RS`、`PID` 等。新增的 `sample.watch` 与 `sample.watch_types` 独立于可写输入和场景断言。
-- 不采集隐式 EN/ENO、嵌套私有状态、数组及不支持的类型。为限制样本大小，空间不足时整块省略，并报告 `watch_omitted`。旧版 schema 2 采样只能显示当时已采集的值，需重新构建才能增加观测点。
+- 可展开静态数组、结构体和嵌套用户功能块的可读标量。标准块的私有状态、隐式 EN/ENO 和未支持类型不展开。[执行轨迹](TRACE.md)列出支持的类型、容量与语句覆盖。为限制样本大小，空间不足时整块省略，并报告 `watch_omitted`。旧版 schema 2 采样只能显示当时已采集的值，需重新构建才能增加观测点。
 - 源码上限 1 MiB，超过 128 KiB 时仅显示 ST 原文和变量表。单次回放原始采样总量上限 64 MiB。重新读取证据会核对源文件摘要、接口类型、构建与运行身份、文件长度、摘要、扫描顺序和时间。若当时使用了自定义 `--state-dir`，回放也要指定该目录。
 
 ## 接入独立设备工程
@@ -117,3 +117,14 @@ plcidf -C /path/to/application watch --options /path/to/monitor.json --execute -
 服务只监听 `127.0.0.1`，默认使用空闲端口与随机会话路径。`--port` 可指定本机端口，`--json` 在启动时给出 `url`。多个浏览器窗口共享一个采样进程调度，每次只发起一次 `monitor` 调用，网页请求只读缓存。关闭浏览器并不会结束轮询，须在终端按 `Ctrl+C` 结束服务。调用超时默认 5 秒，最大 30 秒。
 
 相同扫描号长时间重复或样本年龄超过 `max(500 ms, 3 × 刷新间隔)` 时显示过期，收到新鲜数据后恢复。适配器报错、超时、会话改变或无效样本会终止本轮采样，不自动重试操作。重新开启监视需重新绑定会话。SDK 不替设备执行控制或恢复，也不把只读观测当作写入确认。适配器代码由项目提供，须在接入前确认可信和只读。
+
+## 只有接口读数、没有源码绑定的设备
+
+```bash
+plcidf -C /path/to/application watch --interfaces --json
+plcidf -C /path/to/application watch --interfaces --execute --sample-ms 500 --timeout 12
+```
+
+此模式仅适用于 schema3 项目。第一个命令预览请求，不导入适配器。执行时 SDK 在选项里传入 `watch_interfaces: true` 和本次本机观察会话的 `watch_session`。适配器仅执行 monitor，返回顶层 `ok: true`、`read_only: true`、`interfaces_only: true`、`signals` 和 `sample`。信号结构与上文相同。样本中的 `run_id` 须回传观察会话号，`source_sha256` 须显式为 `null`，其他时间、扫描号和值继续按原有契约校验。
+
+页面只显示接口和时序图，明确提示设备身份、运行源码和跨点原子性未经验证，不向浏览器提供本地 ST。首帧确定接口契约，后续点表变化、扫描倒退或会话不符时停止采样。各厂商寄存器、换算、超时与质量判据保留在私有工程。主机的观察会话号不能证明设备未曾重启。
