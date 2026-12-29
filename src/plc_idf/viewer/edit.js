@@ -10,6 +10,7 @@ function createEditor() {
   $("details").lastChild.textContent="采样信息";
   $("filename").textContent=data.editor.name;
   $("verify").hidden=!data.editor.verify;
+  $("restartLocal").hidden=!data.editor.live;
   document.title=data.project+" · PLC-IDF 双向编辑";
   let model=null, parsed=null, saved="", revision="", pending, version=0;
   let active=0, path=0, contactIndex=0, pin="", locked=false, busy=false;
@@ -39,6 +40,8 @@ function createEditor() {
     $("redo").disabled=locked || !future.length;
     $("save").disabled=locked || !revision || !changed();
     $("verify").disabled=locked || busy || !revision;
+    $("restartLocal").disabled=locked || changed() || !revision;
+    $("restartLocal").title=changed()?"先保存 ST 再重新编译":"以初始状态重新启动本机程序";
     $("verify").textContent=busy?"验证中…":"验证草稿";
     $("insert").disabled=locked || !synced() || !(row()?.can_insert || model?.can_insert);
     $("import").disabled=$("reload").disabled=locked;
@@ -47,7 +50,7 @@ function createEditor() {
       same()?"图文同源 · 数值为扫描末值 · 条件分支单独标注":"草稿与采样版本不同 · 左侧和监视页仍显示原版本";
   }
   function decorate() {
-    const kw=/\b(?:PROGRAM|END_PROGRAM|FUNCTION_BLOCK|END_FUNCTION_BLOCK|VAR|VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|END_VAR|IF|THEN|ELSIF|ELSE|END_IF|CASE|OF|END_CASE|NOT|AND|OR|XOR|MOD|TRUE|FALSE|CONFIGURATION|END_CONFIGURATION|RESOURCE|END_RESOURCE|TASK|WITH|ON|BOOL|TIME|REAL|DINT|INT|ARRAY|STRUCT|END_STRUCT)\b|(\b\d+(?:\.\d+)?\b)/gi;
+    const kw=/\b(?:PROGRAM|END_PROGRAM|FUNCTION_BLOCK|END_FUNCTION_BLOCK|VAR|VAR_INPUT|VAR_OUTPUT|VAR_IN_OUT|END_VAR|IF|THEN|ELSIF|ELSE|END_IF|CASE|OF|END_CASE|NOT|AND|OR|XOR|MOD|TRUE|FALSE|CONFIGURATION|END_CONFIGURATION|RESOURCE|END_RESOURCE|TASK|WITH|ON|BOOL|TIME|REAL|DINT|INT|ARRAY|STRUCT|END_STRUCT)\b|((?<!&#)\b\d+(?:\.\d+)?\b)/gi;
     let comments=false;
     const pieces=input.value.split("\n");
     const style=i=>synced() && row() && i>=row().line && i<=row().end_line?"active":"";
@@ -87,7 +90,9 @@ function createEditor() {
   function fromCursor() {
     const at=position();
     if (!synced()) return;
-    const index=model.networks.findIndex(n=>at>=n.line && at<=n.end_line);
+    const cursor=Array.from(input.value.slice(0,input.selectionStart)).length;
+    let index=model.networks.findIndex(n=>n.start<=cursor && cursor<n.end);
+    if (index<0) index=model.networks.findIndex(n=>(at>=n.line && at<=n.end_line) || at===n.guard_line);
     if (index>=0 && index!==active) choose(index,true);
   }
   function controls() {
@@ -206,7 +211,7 @@ function createEditor() {
   }
 
   function field(label,id,value,options=[]) {
-    return `<label>${esc(label)}<input id="${id}" required value="${esc(value||"")}" list="${id}list" autocomplete="off"></label>
+    return `<label>${esc(label)}<input id="${id}" required value="${esc(String(value||"").replace(/[\r\n]+/g," "))}" list="${id}list" autocomplete="off"></label>
       <datalist id="${id}list">${options.map(s=>`<option value="${esc(s)}"></option>`).join("")}</datalist>`;
   }
   function select(label,id,items,current) {
@@ -236,7 +241,7 @@ function createEditor() {
     } else if (id==="coil") {
       form=select("锁存方式","arg",[["set","置位 S"],["reset","复位 R"]])+"<p>将原表达式作为条件，条件为假时保留原值。</p>";
     } else {
-      const old={target:n.target,rhs:n.rhs,guard:n.guard,replace:c?(c.negated?"NOT ":"")+c.variable:""}[id];
+      const old={target:n.target,rhs:n.rhs,guard:n.guard,replace:c?.variable||""}[id];
       form=field({target:"目标",rhs:"右侧表达式",guard:"BOOL 条件"}[id]||"触点变量或比较表达式","arg",old,
         id==="target"?model.writable:id==="rhs"?names:[...new Set(bits)]);
       if (id==="guard") form+="<p>修改 IF 或 ELSIF 会影响同一分支中的其他语句和后续分支。</p>";
@@ -244,6 +249,7 @@ function createEditor() {
     }
     $("fields").innerHTML=form;
     $("formerror").textContent="";
+    if (id==="replace" && c?.negated) $("invert").checked=true;
     if (id==="pin") {
       const update=()=>{const k=$("pinname").value;$("arg").value=n.pins[k]??n.outputs[k]??"";};
       $("pinname").onchange=update;update();
@@ -304,7 +310,7 @@ function createEditor() {
     const slot=slotOf(e), coil=e.target.closest("[data-coil]"), pin=e.target.closest("[data-pin]")?.dataset.pin;
     choose(Number(to),false,slot,pin);
     const action=pin?"pin":coil?"target":slot?"replace":e.shiftKey?"parallel":atom()?"series":"rhs";
-    change({op:action,value:from.key,pin});
+    change({op:action,value:slot && atom()?.negated?"NOT "+from.key:from.key,pin});
   };
   document.addEventListener("dragend",()=>{dragging=null;undrop();});
   input.onscroll=syncScroll;
@@ -335,6 +341,15 @@ function createEditor() {
     if (k==="z" || k==="y") {e.preventDefault();undo(k==="y"||e.shiftKey);}
   });
   window.addEventListener("beforeunload",e=>{if(changed()){e.preventDefault();e.returnValue=true;}});
+  $("restartLocal").onclick=async ()=>{
+    if (!data.editor.live || changed() || locked) return;
+    locked=true; input.readOnly=true; state();
+    note("正在编译已保存的 ST，新本地实例从初始值开始。");
+    try {
+      await call("restart_local",{source:input.value,revision,run_id:data.run_id});
+      location.reload();
+    } catch(e) {locked=false; input.readOnly=false; state(); problem(e);}
+  };
   $("save").onclick=async ()=>{
     const source=input.value;
     locked=true;input.readOnly=true;state();
@@ -366,8 +381,12 @@ function createEditor() {
     if (!file) return;
     if (file.size>4*1024*1024) return note("XML 文件上限为 4 MiB",true);
     try {
-      const result=await call("import",{xml:await file.text()});
-      if (!confirm(`导入 ${result.networks} 个网络到当前草稿？任务周期 ${result.cycle_ms} ms。工程的接口清单不会自动更改，可撤销。`)) return;
+      const xml=await file.text();
+      const map_io=data.target==="open-linux" && /\baddress\s*=/i.test(xml)
+        && confirm("文件含地址。将支持的 BOOL 地址改为本地内存变量？不保留物理绑定。");
+      const result=await call("import",{xml,map_io});
+      const mapped=Object.keys(result.memory_mappings||{}).length;
+      if (!confirm(`导入 ${result.networks} 个网络到当前草稿？其中 ${mapped} 个地址将转为内存变量。任务周期 ${result.cycle_ms} ms。工程的接口清单不会自动更改，可撤销。`)) return;
       remember(input.value); active=0;draft(result.source);
       note("已导入草稿。接口不同时请用 ladder import --new-project 创建独立工程。");
     } catch(e) {problem(e);}
@@ -403,5 +422,21 @@ function createEditor() {
     if (["ArrowLeft","ArrowRight"].includes(e.key)) resize(divider.getBoundingClientRect().left+(e.key==="ArrowRight"?30:-30));
   };
   load();
-  return {paint};
+  // Pull clean changes from disk (including edits made by an external ST
+  // editor). Never replace a dirty local draft, even during network delays.
+  let checking=false;
+  setInterval(async ()=>{
+    if (!revision || checking || locked || busy || dragging || $("editModal").open || document.hidden) return;
+    const base=revision;
+    checking=true;
+    try {
+      const disk=await call("read");
+      if (disk.revision===base || revision!==base || locked || busy || $("editModal").open) return;
+      if (changed()) {note("磁盘 ST 已修改，当前草稿已保留。请先导出，再重新载入。",true); return;}
+      saved=disk.source; revision=disk.revision; history=[];future=[];draft(saved);
+      note("已同步外部文件修改。");
+    } catch {note("无法检查磁盘版本，当前草稿已保留。",true);}
+    finally {checking=false;}
+  },1500);
+  return {paint,dragging:()=>!!dragging};
 }

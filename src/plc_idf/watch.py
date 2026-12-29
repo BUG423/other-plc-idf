@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import secrets
 from pathlib import Path
 
 from . import verification as vr
@@ -23,7 +24,8 @@ def _project(root, manifest, mode):
     source = vr._read(root / manifest["source"], 1024 * 1024).decode("utf-8-sig")
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     external = manifest["schema_version"] == 3
-    signals = validate_signals(manifest.get("signals", ({} if mode == "offline" else None) if external else vr.LEGACY_SIGNALS))
+    default_signals = ({} if mode == "offline" else None) if external else vr.LEGACY_SIGNALS
+    signals = validate_signals(manifest.get("signals", default_signals))
     task = manifest.get("task", {})
     if not isinstance(task, dict):
         raise ValueError("task must be an object")
@@ -140,17 +142,31 @@ def _local_reader(data, backend, run_id):
 
 def _adapter_reader(data, request):
     """Poll trusted read-only monitor results, never retry a failed operation."""
-    contract = {**data["signals"]["inputs"], **data["signals"]["outputs"]}
+    interface_only = data.get("interfaces_only", False)
     last = None
 
     def read():
         nonlocal last
         response = request()
         item = response.get("adapter_result") or {}
-        sample = item.get("sample")
-        if (response.get("ok") is not True or item.get("read_only") is not True
+        sample = item.get("sample") if isinstance(item, dict) else None
+        if (response.get("ok") is not True or not isinstance(item, dict)
+                or item.get("ok") is not True or item.get("read_only") is not True
                 or not isinstance(sample, dict)):
             raise ValueError("adapter must supply a successful read_only monitor sample")
+        if interface_only:
+            # No assumption of an ST mapping, build identity or atomic scan.
+            # The local observer nonce must never stand in for a PLC boot ID.
+            if item.get("interfaces_only") is not True or "source_sha256" not in sample:
+                raise ValueError("adapter must explicitly report interface-only mode")
+            declared = validate_signals(item.get("signals"))
+            if not any(declared.values()) or data.get("signals", declared) != declared:
+                raise ValueError("monitor interface contract missing or changed")
+        else:
+            declared = data["signals"]
+            if item.get("interfaces_only"):
+                raise ValueError("interface-only samples cannot be overlaid on ST")
+        contract = {**declared["inputs"], **declared["outputs"]}
         session, scan = sample.get("run_id"), sample.get("scan_count")
         if (not isinstance(session, str) or not 1 <= len(session) <= 128
                 or type(scan) is not int or not 0 <= scan < 2**53
@@ -170,6 +186,7 @@ def _adapter_reader(data, request):
         if last and (scan < last["scan"] or elapsed < last["elapsed_ms"]
                      or (scan == last["scan"] and frame != last)):
             raise ValueError("inconsistent adapter scan sequence")
+        data["signals"] = declared
         data["run_id"] = session
         last = frame
         stale = age > max(500, 3 * data["interval_ms"])
@@ -187,9 +204,15 @@ def watch_project(root, manifest, backend, args):
     Invalid inputs raise ValueError, file/socket failures raise OSError.
     """
     editing = args.command == "edit"
+    interfaces = getattr(args, "interfaces", False)
+    live = getattr(args, "live", False)
+    if interfaces and (backend is not None or editing):
+        raise ValueError("--interfaces requires a schema3 watch project")
+    if live and (backend is None or not 1 <= args.duration <= 3600 or args.options):
+        raise ValueError("--live requires a local project and duration of 1..3600 seconds")
     if editing:
         args.output = None
-    if args.trace and not args.verify:
+    if args.trace and not (args.verify or live):
         raise ValueError("--trace is a build option, use it with --verify or build")
     if not 100 <= args.sample_ms <= 10000 or not 0 <= args.port <= 65535 or not 0 < args.timeout <= 30:
         raise ValueError("watch needs 100..10000 ms, port 0..65535 and timeout in (0,30] seconds")
@@ -201,7 +224,9 @@ def watch_project(root, manifest, backend, args):
                         or args.output.exists() or not args.output.parent.is_dir()):
         raise ValueError("--output must be a new .html file under an existing directory")
     reader = None
-    if editing and not (args.run_id or args.verify or args.replay or args.execute):
+    if live:
+        data = _project(root, manifest, "live")
+    elif editing and not (args.run_id or args.verify or args.replay or args.execute):
         if args.options:
             raise ValueError("adapter options require edit --execute")
         data = _project(root, manifest, "offline")
@@ -214,12 +239,23 @@ def watch_project(root, manifest, backend, args):
         if type(options) is not dict:
             raise ValueError("--options must contain one JSON object")
 
+        if interfaces:
+            if {"watch_interfaces", "watch_session"} & options.keys():
+                raise ValueError("interface mode owns the watch session")
+            options.update(watch_interfaces=True, watch_session=secrets.token_hex(16))
+
         def request():
             return perform(project, "monitor", execute=args.execute, options=options, timeout_s=args.timeout)
 
         if not args.execute:
             return request()
-        data = _project(root, manifest, "adapter")
+        if interfaces:
+            data = {"mode": "adapter", "project": manifest["name"], "target": project["target_id"],
+                    "source": "", "source_sha256": None, "run_id": options["watch_session"],
+                    "interfaces_only": True, "networks": [], "references": [],
+                    "warnings": ["仅接口快照 · 未验证设备身份和运行源码 · 读数可能来自不同扫描，时间由适配器报告。"]}
+        else:
+            data = _project(root, manifest, "adapter")
         reader = _adapter_reader(data, request)
     elif args.execute or args.options:
         raise ValueError("--execute and --options are only for project adapters")

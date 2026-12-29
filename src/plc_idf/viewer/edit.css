@@ -10,7 +10,7 @@
 .toolbar i {height:17px; border-right:1px solid var(--border); margin:0 5px}
 #modified {font-size:12px; color:var(--muted); padding-right:5px}
 #modified.dirty {color:var(--warn)}
-#verify {border:1px solid #9bb4ca; color:var(--blue)}
+#verify,#restartLocal {border:1px solid #9bb4ca; color:var(--blue)}
 #ednote {font-size:12px; line-height:1.55; background:#e0f6ef; color:var(--green); padding:5px 16px; white-space:pre-line; max-height:80px; overflow:auto; overflow-wrap:anywhere}
 #ednote.warn {background:#fff3da; color:#874400}
 #panes {display:grid; grid-template-columns:minmax(0,var(--split)) 6px minmax(0,1fr); min-height:0; flex:1}

@@ -83,7 +83,7 @@ def main():
                 raise AssertionError(f"resource is not identical in checkout/sdist/wheel: {relative}")
             resource_hashes[relative] = hashlib.sha256(data).hexdigest()
         assert "examples/open_linux/boolean_ladder/main.st" in resource_hashes
-        for asset in ("index.html", "watch.css", "watch.js"):
+        for asset in ("index.html", "watch.css", "watch.js", "edit.html", "edit.css", "edit.js"):
             name = "plc_idf/viewer/" + asset
             assert wheel_files[name] == sdist_files["src/" + name] == (ROOT / "src" / name).read_bytes()
         environment = work / "installed"
@@ -116,6 +116,10 @@ def main():
         boolean.write_text("PROGRAM Main\nVAR\nA:BOOL;\nY:BOOL;\nEND_VAR\nY := A;\nEND_PROGRAM\n")
         ladder = call("ladder", "export", boolean, "--output-dir", work / "ladder", "--json")
         assert ladder["device_access"] is False and ladder["device_compilation_verified"] is False
+        imported = call("ladder", "import", work / "ladder/program.ld.xml", "--new-project",
+                        work / "roundtrip", "--json")
+        assert imported["ok"] and not imported["device_access"] and not imported["compiled"]
+        assert call("-C", work / "roundtrip", "check", "--json")["ok"]
         application = work / "external"
         application.mkdir()
         (application / "main.st").write_text("PROGRAM Main\nEND_PROGRAM\n")
@@ -130,12 +134,13 @@ def main():
         assert call("-C", application, "build", "--execute", "--json")["executed"] is True
         verification = None
         if args.toolchain_dir:
-            verification = call("-C", project, "verify", "--toolchain-dir",
+            verification = call("-C", project, "verify", "--trace", "--toolchain-dir",
                                 args.toolchain_dir.expanduser().resolve(), "--json")
             assert verification["ok"] and verification["status"] == "verified"
             page = work / "motor.html"
             view = call("-C", project, "watch", "--replay", "--output", page, "--json")
             assert view["assertions_passed"] and view["build_hash"] == verification["build_hash"]
+            assert verification["build"]["trace_sites"]
             assert "STARTUP_DELAY.ET" in page.read_text(encoding="utf-8")
         report = {"schema": "plcidf.public-distribution-check.v1", "result": "passed",
                   "timestamp_utc": datetime.now(timezone.utc).isoformat(),

@@ -32,11 +32,11 @@ const healthy = () => ["running","completed","stopped","replay"].includes(qualit
 const related = (key, ref) => key === ref || key.startsWith(ref + ".") || key.startsWith(ref+"[");
 const keysFor = name => types.has(name) ? [name] : keys.filter(key => related(key,name));
 const lineKeys = n => [...new Set((data.references[n-1] || []).flatMap(keysFor))];
-const captions = {idle:"离线编辑",running:"实时监视", replay:"场景回放", starting:"等待采样", completed:"已结束 · 历史值",
+const captions = {replaced:"本地程序已切换，请刷新",idle:"离线编辑",running:"实时监视", replay:"场景回放", starting:"等待采样", completed:"已结束 · 历史值",
   stopped:"已停止 · 历史值", "stale-unverified":"数据过期", "sample-unverified":"采样校验失败",
   "bundle-changed-unverified":"构建已改变", offline:"连接中断", unknown:"采样停止 · 未知",
   "exited-unverified":"运行状态未确认", faulted:"运行异常"};
-const descriptions = {events:"本次扫描实际执行的 MAIN 语句 · 数值取自每条语句完成时",
+const descriptions = {events:"本次扫描实际执行的已跟踪语句 · 数值取自每条语句完成时",
   edit:"编辑同一份 ST 草稿",ladder:"通路按扫描末值推导 · 点击线圈查看条件", source:"行内标注为扫描末值 · 点击变量联动定位",
   timeline:"横轴为采样帧 · 各行独立缩放 · 点击曲线定位"};
 
@@ -355,7 +355,7 @@ function render(locate=false) {
   $("play").innerHTML = `<svg viewBox="0 0 24 24"><path d="${active?"M6 5h4v14H6zm8 0h4v14h-4z":"M7 4v16l13-8z"}"/></svg>`;
   const focused = document.activeElement;
   const scroll = [...plot.querySelectorAll(".drawing")].map(d=>d.scrollLeft);
-  signals();
+  if (!editor?.dragging()) signals();
   inspect();
   if (editor) {
     editor.paint(tab==="edit",locate);
@@ -422,7 +422,7 @@ document.addEventListener("click", e=>{
 });
 $("details").onclick = ()=>{
   const run = replay ? data.traces[$("scenario").selectedIndex].run_id : data.run_id;
-  const rows = {"来源":$("origin").textContent,"目标":data.target,"会话":run,
+  const rows = {"来源":$("origin").textContent,"目标":data.target,[data.interfaces_only?"本机观察会话":"会话"]:run,
     "源码 SHA-256":data.source_sha256,"构建":data.build_hash,"程序":data.program_hash,"可执行文件":data.binary_sha256};
   if (replay) Object.assign(rows,{"报告创建时间":data.created_at,"场景 SHA-256":data.scenarios_sha256});
   $("info").innerHTML = "<dl>"+Object.entries(rows).map(([k,v])=>`<dt>${k}</dt><dd>${esc(v||"未知")}</dd>`).join("")+
@@ -433,6 +433,11 @@ $("details").onclick = ()=>{
   $("identity").showModal();
 };
 function ingest(item) {
+  if (data.editor?.live && item.run_id && (item.run_id!==data.run_id || item.source_sha256!==data.source_sha256)) {
+    pause(); historyFrames.length=0; frames=[]; index=0; following=true;
+    quality="replaced"; data.warnings.unshift("运行会话已更新，请导出未保存的草稿并刷新页面。");
+    render(); return;
+  }
   quality = item.status;
   age = item.age_ms || 0;
   if (item.frame && healthy()) {
@@ -469,11 +474,21 @@ if (replay) {
   for (const trace of data.traces) $("scenario").add(new Option(trace.name));
 }
 window.addEventListener("resize",()=>render());
+if (data.interfaces_only) {
+  tab="timeline";
+  $("origin").textContent=data.target+" · 接口快照";
+  for (const id of ["source","ladder"]) document.querySelector('[data-tab="'+id+'"]').hidden=true;
+}
 if (data.editor) {
   if (data.mode==="offline") {
     quality="idle"; following=false;
     $("origin").textContent=data.target+" · 无采样";
     $("live-caption").hidden=true;
+    for (const btn of document.querySelectorAll("nav [data-tab]")) btn.hidden=true;
+    document.querySelector("footer").hidden=true;
+  }
+  for (const [tabName,title] of [["ladder","采样梯形图"],["source","采样 ST"]]) {
+    document.querySelector('[data-tab="'+tabName+'"]').lastChild.textContent=title;
   }
   editor=createEditor();
   tab="edit";

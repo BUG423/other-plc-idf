@@ -46,6 +46,7 @@ EXTERNAL = _xml(f"""
 
 def test_external_tc6_project_uses_connections_and_case_insensitive_operands():
     data = parse_ld(EXTERNAL)
+    assert data["memory_mappings"] == {}
     assert data["task_defaulted"] and data["cycle_ms"] == 20
     assert data["inputs"] == {"Go": "BOOL", "Stop": "BOOL"} and data["outputs"] == {"Run": "BOOL"}
     assert data["networks"] == 1 and data["locals"] == {}
@@ -53,6 +54,56 @@ def test_external_tc6_project_uses_connections_and_case_insensitive_operands():
     for start, stop, prior in product((True, False), repeat=3):
         assert evaluate_program(program, {"Go": start, "Stop": stop, "Run": prior}) == {
             "Run": (start or prior) and not stop}
+
+
+def _located(input_address="%ix03.1", output_address="%Q3.1"):
+    # Handwritten example with a local intermediate and adjacent logical I/O.
+    return _xml(f"""
+    <leftPowerRail localId="1"/>
+    <contact localId="2">{_input(1)}<variable>HighLevel</variable></contact>
+    <coil localId="3" negated="true">{_input(2)}<variable>FillValve</variable></coil>""",
+    f"""<localVars>
+      <variable name="HighLevel" address="{input_address}"><type><BOOL/></type></variable>
+      <variable name="FillValve" address="{output_address}"><type><BOOL/></type></variable>
+      <variable name="Spare"><type><BOOL/></type></variable>
+    </localVars>""")
+
+
+def test_optional_logical_mapping_keeps_original_addresses_out_of_source():
+    xml = _located()
+    with pytest.raises(ValueError, match="--map-io"):
+        import_ld(xml)
+    result = parse_ld(xml, map_io=True)
+    assert result["memory_mappings"] == {"HighLevel": "%ix03.1", "FillValve": "%Q3.1"}
+    assert result["inputs"] == {"HighLevel": "BOOL"}
+    assert result["outputs"] == {"FillValve": "BOOL"}
+    assert result["locals"] == {"Spare": "BOOL"}
+    assert result["source"] == import_ld(xml, map_io=True)
+    assert "%" not in result["source"] and " AT " not in result["source"]
+    mapped = EXTERNAL.replace('name="Go"', 'name="Go" address="%I1.1"')
+    mapped = mapped.replace('name="Run"', 'name="Run" address="%QX1.2"')
+    assert import_ld(mapped, map_io=True) == import_ld(EXTERNAL)
+
+
+@pytest.mark.parametrize("xml", [
+    _located("%M3.1"), _located("%I3.8"), _located("%IB3.1"), _located("%IX-3.0"),
+    _located("%I65536.0"), _located("%I0"), _located("%I0.0;"), _located("%I*"),
+    _located().replace("<BOOL/>", "<INT/>", 1),
+    _located().replace('name="Spare"', 'name="Spare" address="%I3.1"'),
+    _located().replace('name="Spare"', 'name="Spare" address="%qx00003.1"'),
+    _located(output_address="%I4.1"),  # coil writes to a mapped input
+    EXTERNAL.replace('name="Run"', 'name="Run" address="%IX3.1"'),
+    EXTERNAL.replace('name="Go"', 'name="Go" address="%Q3.1"'),
+])
+def test_logical_mapping_rejects_aliases_invalid_bits_conflicting_io_or_input_writes(xml):
+    with pytest.raises(ValueError):
+        import_ld(xml, map_io=True)
+
+
+@pytest.mark.parametrize("flag", [1, "false", None])
+def test_logical_mapping_requires_an_explicit_boolean(flag):
+    with pytest.raises(ValueError, match="map_io"):
+        import_ld(_located(), map_io=flag)
 
 
 def test_default_export_roundtrip_and_explicit_rebinding():

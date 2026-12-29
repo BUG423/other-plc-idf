@@ -2,7 +2,8 @@
 
 Analysis and XML conversion are pure draft operations. Only an explicit save
 replaces the selected source. Only edit --verify enables local scenario runs
-in a temporary project. No HTTP operation accepts a path, command, monitor
+in a temporary project. An edit --live session may restart its own local
+program after an explicit request. No HTTP operation accepts a path, command, monitor
 options, device operation or deployment destination.
 """
 from __future__ import annotations
@@ -51,7 +52,8 @@ def import_file(args):
     if project and args.program_name and args.program_name.upper() != "MAIN":
         raise ValueError("--new-project requires MAIN")
     parsed = _convert(vr._read(args.source, MAX_XML).decode("utf-8-sig"),
-                      program_name="MAIN" if project else args.program_name, cycle_ms=args.cycle_ms)
+                      program_name="MAIN" if project else args.program_name, cycle_ms=args.cycle_ms,
+                      map_io=args.map_io)
     source = parsed.pop("source")
     if project:
         if project.is_symlink() or project.exists():
@@ -104,6 +106,7 @@ class Document:
         if vr._json(self.manifest_bytes.decode("utf-8-sig")) != manifest:
             raise Conflict("项目清单已改变，请重新打开")
         self.initial = self.read()
+        self.restart = None
 
     def read(self):
         """Read this document with a digest of exact bytes, including BOM."""
@@ -161,7 +164,9 @@ class Document:
                 cases = self.root / "scenarios.json"
                 if cases.resolve() != cases:
                     raise ValueError("场景文件不能经过符号链接")
-                (root / "scenarios.json").write_bytes(vr._read(cases, vr.MAX_SCENARIO_BYTES))
+                self.read()
+                scenario_data = vr._read(cases, vr.MAX_SCENARIO_BYTES)
+                (root / "scenarios.json").write_bytes(scenario_data)
                 backend = OpenLinuxBackend(self.backend.toolchain_dir, root / "runtime")
                 report = vr.verify_project(root, backend, trace=self.trace, timeout_s=self.timeout)
                 if report["stage"] not in ("complete", "assertions"):
@@ -169,6 +174,9 @@ class Document:
                     raise ValueError(detail.replace(str(root), ".")[:1200])
                 data = _project(root, manifest, "replay")
                 _replay(data, report, backend, manifest)
+                self.read()
+                if cases.resolve() != cases or scenario_data != vr._read(cases, vr.MAX_SCENARIO_BYTES):
+                    raise Conflict("验收场景已变化，请重新验证")
                 return {"view": data, "summary": report["summary"]}
         finally:
             self.running.release()
@@ -181,8 +189,16 @@ class Document:
         action = body.get("action")
         if action == "read":
             return self.read()
+        if action == "restart_local":
+            if self.restart is None:
+                raise ValueError("仅 --live 启动的本地实例可以重新编译运行")
+            with self.lock:
+                return self.restart(body)
         if action == "import":
-            options = {"program_name": "MAIN"} if self.manifest["schema_version"] == 2 else {}
+            options = {}
+            if self.manifest["schema_version"] == 2:
+                options = {"program_name": "MAIN", "cycle_ms": self.manifest["task"]["cycle_ms"],
+                           "map_io": body.get("map_io") is True}
             return _convert(body.get("xml"), **options)
         source = _source(body.get("source"))
         if action == "save":
@@ -240,28 +256,110 @@ def _post(handler, route, document):
     handler.wfile.write(payload)
 
 
+def _launch_local(root, manifest, backend, args, expected):
+    """Compile the confirmed disk revision and return its own local reader."""
+    from .watch import _project, _local_reader
+    data = _project(root, manifest, "live")
+    if data["source"] != expected:
+        raise Conflict("ST 在编译前发生变化，请重新载入")
+    data["interval_ms"] = args.sample_ms
+    built = backend.build(root / manifest["source"], root / ".plcidf" / "build",
+                          cycle_ms=data["cycle_ms"], signals=manifest.get("signals"), trace=args.trace)
+    if not built.get("ok"):
+        raise ValueError(str(built.get("diagnostics") or built.get("error") or "编译未完成")[:1200])
+    if built["source_sha256"] != data["source_sha256"]:
+        raise Conflict("ST 在编译期间发生变化，请重新载入")
+    release = backend.deploy(built["manifest_path"], execute=True)
+    if not release.get("ok"):
+        raise ValueError("本地部署失败")
+    run = backend.run(release["manifest_path"], duration_s=args.duration, sample_interval_ms=args.sample_ms)
+    if not run.get("ok"):
+        raise ValueError("本地运行未确认，状态为 " + str(run.get("status")))
+    read = _local_reader(data, backend, run["run_id"])
+
+    def sample():
+        return {**read(), "run_id": data["run_id"], "source_sha256": data["source_sha256"]}
+
+    return data, sample
+
+
 def serve_editor(root, manifest, backend, data, reader, args):
-    """Serve the local project editor until Ctrl+C. Source writes require Save."""
+    """Serve the editor until Ctrl+C, stopping only self-launched local runs.
+
+    --live starts a fresh bounded process per explicit restart. External
+    adapters and --run-id sessions never expose a restart callback. Previous
+    pages check a run identifier with every sample before binding values.
+    """
     document = Document(root, manifest, backend if args.verify else None, trace=args.trace, timeout=args.timeout)
     if document.initial["source"] != data["source"]:
         raise Conflict("源文件在启动期间变化，请重新打开")
-    data["editor"] = {"name": document.path.name, "verify": args.verify, "trace": args.trace}
+    local = args.live and backend is not None and manifest["schema_version"] == 2
+    config = {"name": document.path.name, "verify": args.verify, "trace": args.trace, "live": local}
     server, url = _server(args.port, editor=lambda request, route: _post(request, route, document))
-    with server:
-        feed = server.feed = _Feed(data, reader)
-        server.page = _page(data)
-        worker = threading.Thread(target=feed.run, daemon=True) if reader else None
+    worker = None
+    owned = set()
+    closing = threading.Event()
+
+    def stop_local(run_id):
+        if run_id in owned:
+            if not backend.stop(run_id).get("ok"):
+                raise ValueError(f"本地实例 {run_id} 的退出状态未确认，运行时仍受时限约束")
+            owned.remove(run_id)
+
+    def install(view, read):
+        nonlocal worker, data
+        view["editor"] = config
+        feed = _Feed(view, read)
+        page = _page(view)
+        if worker:
+            server.feed.stop.set()
+            worker.join()
+        data = view
+        server.feed, server.page = feed, page
+        worker = threading.Thread(target=feed.run, daemon=True) if read else None
         if worker:
             worker.start()
-        receipt = {"ok": True, "command": "edit", "url": url, "status": "serving", "mode": data["mode"],
-                   "target": data["target"], "device_access": "unknown" if data["mode"] == "adapter" else False}
-        print(_encode(receipt) if args.json else f"PLC-IDF · 双向编辑   {url}   (Ctrl+C 关闭)", flush=True)
+
+    def restart(body):
+        # Hold the document lock through the handover. A stale tab cannot
+        # relaunch a source revision or process it has never observed.
+        if (closing.is_set() or body.get("run_id") != data.get("run_id")
+                or body.get("revision") != document.read()["revision"]):
+            raise Conflict("磁盘或本地会话已更新，请重新打开页面")
+        previous = data.get("run_id")
+        view, read = _launch_local(root, manifest, backend, args, _source(body.get("source")))
+        owned.add(view["run_id"])
         try:
+            if closing.is_set() or body["revision"] != document.read()["revision"]:
+                raise Conflict("启动期间工程已发生变化")
+            install(view, read)
+        except BaseException:
+            stop_local(view["run_id"])
+            raise
+        stop_local(previous)
+        return {"status": "started", "run_id": view["run_id"]}
+
+    with server:
+        try:
+            if local:
+                document.restart = restart
+                restart(document.initial)
+            else:
+                install(data, reader)
+            receipt = {"ok": True, "command": "edit", "url": url, "status": "serving", "mode": data["mode"],
+                       "target": data["target"], "device_access": "unknown" if data["mode"] == "adapter" else False}
+            if local:
+                receipt["run_id"] = data["run_id"]
+            print(_encode(receipt) if args.json else f"PLC-IDF · 双向编辑   {url}   (Ctrl+C 关闭)", flush=True)
             server.serve_forever(poll_interval=.2)
         except KeyboardInterrupt:
             pass
         finally:
-            feed.stop.set()
-            if worker:
-                worker.join()
+            closing.set()
+            with document.lock:
+                if worker:
+                    server.feed.stop.set()
+                    worker.join()
+                for current in list(owned):
+                    stop_local(current)
     return 0

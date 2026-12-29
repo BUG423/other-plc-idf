@@ -190,8 +190,10 @@ class _Field:
     initial: str | None = None
 
 
-def _fields(interface):
+def _fields(interface, map_io):
     fields = {}
+    mappings = {}
+    locations = set()
     _only(interface, *_SCOPES)
     for group in interface:
         _only(group, "variable")
@@ -199,7 +201,7 @@ def _fields(interface):
             _require(not _bool(group.get(flag, "false")), f"unsupported {flag} declaration")
         for item in group:
             _only(item, "type", "initialValue")
-            _require(not set(item.attrib) - {"name", "globalId"}, "located or modified variable unsupported")
+            _require(not set(item.attrib) - {"name", "globalId", "address"}, "modified variable unsupported")
             name = _name(item.get("name"))
             _require(name.upper() not in fields, f"duplicate IEC variable {name}")
             typ = _one(item, "type")
@@ -216,9 +218,26 @@ def _fields(interface):
                 _require(kind in _SCALARS, "block initializers unsupported")
                 _only(value, "simpleValue")
                 initial = _literal(_one(value, "simpleValue").get("value"), kind)
-            fields[name.upper()] = _Field(name, _SCOPES[group.tag], kind, initial)
+            scope = _SCOPES[group.tag]
+            if "address" in item.attrib:
+                _require(map_io, "located variable requires explicit --map-io for offline memory signals")
+                # OpenPLC Editor can use localVars for BOOL I/O, omitting X
+                # in a bit address. Match just that subset. No hardware map
+                # is generated and two names may not alias one source bit.
+                address = item.attrib["address"]
+                bit = re.fullmatch(r"%([IQ])X?([0-9]{1,5})\.([0-7])", address, re.I | re.ASCII)
+                _require(kind == "BOOL" and bit and int(bit[2]) <= 65535,
+                         "only BOOL %I[X]byte.bit or %Q[X]byte.bit can be mapped to memory")
+                location = (bit[1].upper(), int(bit[2]), int(bit[3]))
+                _require(location not in locations, "aliased I/O addresses cannot be mapped to memory")
+                locations.add(location)
+                direction = "VAR_INPUT" if location[0] == "I" else "VAR_OUTPUT"
+                _require(scope in ("VAR", direction), "I/O scope conflicts with address")
+                scope = direction
+                mappings[name] = address
+            fields[name.upper()] = _Field(name, scope, kind, initial)
     _require(1 <= len(fields) <= 4096, "expected 1..4096 variables")
-    return fields
+    return fields, mappings
 
 
 def _refs(node):
@@ -486,30 +505,35 @@ class _Graph:
         return count
 
 
-def parse_ld(xml: str, *, program_name: str | None = None, cycle_ms: int | None = None) -> dict:
+def parse_ld(xml: str, *, program_name: str | None = None, cycle_ms: int | None = None,
+             map_io: bool = False) -> dict:
     """Convert one PLCopen program into editable ST and an interface summary.
 
     xml is decoded text, at most 8 MiB. program_name explicitly rebinds the POU
     and its instance. Requesting MAIN also targets the local SDK task names
     and priority, recording any adjustment in task_adapted and original_task.
     cycle_ms must match a present task, defaulting to 20 ms for an
-    unconfigured project. Returns source, original and output names,
+    unconfigured project. map_io explicitly converts non-aliased BOOL I/Q
+    bits to memory signals. memory_mappings gives original addresses by name.
+    Returns source, original and output names,
     I/O and local type maps, assignment count, period and task_defaulted.
     Raises ValueError for unsupported XML or semantics. Performs no external I/O.
     """
+    _require(type(map_io) is bool, "map_io must be a boolean")
     root, pou, ld = _project(xml)
     original = _name(pou.get("name"))
     name = original if program_name is None else _name(program_name)
     settings, period, missing = _task(root, original, cycle_ms)
     local = program_name is not None and name.upper() == "MAIN"
     config, resource, task, instance, priority = _LOCAL_TASK if local else settings
-    fields = _fields(_one(pou, "interface"))
+    fields, mappings = _fields(_one(pou, "interface"), map_io)
     _require(name.upper() not in fields, "POU name collides with a variable")
     graph = _Graph(ld, fields)
     count = graph.render()
     lines = [f"(* PLCopen LD import. {period} ms scan, logical signals only, no RETAIN or physical mapping. *)",
              f"PROGRAM {name}"]
     result = {"name": name, "original_name": original, "cycle_ms": period,
+              "memory_mappings": mappings,
               "task_defaulted": missing, "networks": count,
               "task_adapted": local and settings != _LOCAL_TASK,
               "original_task": None if missing else dict(zip(
@@ -535,10 +559,11 @@ def parse_ld(xml: str, *, program_name: str | None = None, cycle_ms: int | None 
     return result
 
 
-def import_ld(xml: str, *, program_name: str | None = None, cycle_ms: int | None = None) -> str:
+def import_ld(xml: str, *, program_name: str | None = None, cycle_ms: int | None = None,
+              map_io: bool = False) -> str:
     """Return a complete ST program and task from decoded PLCopen XML.
 
     Arguments and ValueError conditions follow parse_ld. No file writes,
     compiler, adapter, network or hardware access.
     """
-    return parse_ld(xml, program_name=program_name, cycle_ms=cycle_ms)["source"]
+    return parse_ld(xml, program_name=program_name, cycle_ms=cycle_ms, map_io=map_io)["source"]

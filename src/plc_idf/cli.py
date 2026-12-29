@@ -106,6 +106,10 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--report", type=Path, help="Verification report for --replay")
         if name == "watch":
             p.add_argument("--output", type=Path, help="Create a new standalone replay HTML instead of serving")
+            p.add_argument("--interfaces", action="store_true", help="Adapter I/O only, with no ST binding")
+        else:
+            mode.add_argument("--live", action="store_true", help="Build and observe a fresh memory-only local runtime")
+            p.add_argument("--duration", type=float, default=600, help="Limit --live to 1..3600 seconds")
         p.add_argument("--port", type=int, default=0, help="Loopback HTTP port, 0 selects a free port")
         p.add_argument("--sample-ms", type=int, default=250, help="Live observation interval in ms (100..10000)")
         p.add_argument("--timeout", type=float, default=5, help="Per adapter call or scenario deadline in seconds")
@@ -128,6 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
     out.add_argument("--new-project", type=Path)
     action.add_argument("--program-name")
     action.add_argument("--cycle-ms", type=int)
+    action.add_argument("--map-io", action="store_true", help="Explicitly map supported Boolean I/O addresses to local memory")
     common(action)
     action.set_defaults(handler=_cmd_import)
     action = actions.add_parser("export")
