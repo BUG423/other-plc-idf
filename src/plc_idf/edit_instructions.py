@@ -20,7 +20,7 @@ from .watch_expression import _Term, _check_type
 from .watch_logic import _IDENT, _Model, _REFERENCE, _SECTIONS, _Unsupported, _require
 
 
-INSTRUCTION_OPS = frozenset({"port", "instruction_name", "instruction_target"})
+INSTRUCTION_OPS = frozenset({"port", "instruction_name", "instruction_target", "instruction_rhs"})
 _OPERATORS = {"AND", "OR", "XOR", "MOD"}
 _COMMENT = re.compile(r"\(\*|\*\)")
 _SPECIAL = re.compile(r"""//|\(\*|['"]""")
@@ -479,7 +479,11 @@ def apply_instruction(model, graph, edit):
     _check(value == structural_st_text(value) and not re.search(r"[{};\x00]|\*\)", value),
            "调用编辑不接受注释、字符串、指令或附加语句。")
     validate_call = None
-    if op == "instruction_target":
+    if op == "instruction_rhs":
+        _check(row["kind"] == "instruction" and row["rhs"], "此处没有独立的赋值表达式。")
+        _validate_input(model, value, model.assignable_type(row["target"]))
+        a, b = model.expression_bounds(row)
+    elif op == "instruction_target":
         _check(row["kind"] == "instruction" and row["target"], "该指令没有独立赋值目标。")
         _destination(model, row, value, model.assignable_type(row["target"]))
         a = row["start"]

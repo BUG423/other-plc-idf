@@ -274,42 +274,85 @@ function executions(n,prefix) {
     const prefix=Array.from(data.source).slice(0,n.start).join("");
     n.column=Array.from(prefix.slice(prefix.lastIndexOf("\n")+1)).length+1;
   }
-  const site=data.trace_sites.find(s=>s.line===n.line && s.column===n.column && s.target===prefix+n.target);
+  const site=data.trace_sites.find(s=>s.kind!=="read" && s.line===n.line && s.column===n.column && s.target===prefix+n.target);
   if (!site) return "";
   const events=currentFrame.trace.filter(ev=>ev.site===site.site);
   const partial=currentFrame.trace_dropped>0;
   if (!events.length && partial) return "";
   let caption=events.length?(partial?"至少 ":"")+"执行 "+events.length+" 次":"未执行";
-  if (events.length===1 && site.kind==="assign" && known(events[0].values[site.target])
+  const show=events=>{
+    const series=events.map(e=>(e.target!==site.target?e.target+" = ":"")+text(e.values[e.target],e.target));
+    return (series.length>5?[...series.slice(0,2),"…",...series.slice(-2)]:series).join(" → ");
+  };
+  if (events.length===1 && site.kind==="assign" && !site.dynamic && known(events[0].values[site.target])
       && events[0].values[site.target]!==value(site.target)) {
     caption+=" · 写入 "+text(events[0].values[site.target],site.target);
-  } else if (events.length>1 && site.kind==="assign") {
-    const series=events.map(e=>text(e.values[site.target],site.target));
-    caption+=" · "+(series.length>5?[...series.slice(0,2),"…",...series.slice(-2)]:series).join(" → ");
+  } else if ((events.length>1 || events.length && site.dynamic) && site.kind==="assign") {
+    caption+=" · "+show(events);
   }
-  const hint=events.map(e=>Object.entries(e.values).map(([k,v])=>k+" = "+text(v,k)).join("  ")).join("\n");
-  return `<span class="ran ${events.length?"done":""}" title="${esc(hint||caption)}">${caption}</span>`;
+  const ids=new Set(data.trace_sites.filter(s=>s.kind==="read" && s.statement===site.site).map(s=>s.site));
+  const reads=currentFrame.trace.filter(e=>ids.has(e.site));
+  const hint=currentFrame.trace.filter(e=>ids.has(e.site)||e.site===site.site)
+    .map(e=>Object.entries(e.values).map(([k,v])=>k+" = "+text(v,k)).join("  ")).join("\n");
+  return `<span class="ran ${events.length?"done":""}" title="${esc(hint||caption)}">${esc(caption)}</span>`+
+    (reads.length?`<span class="reads" title="${esc(hint)}">读取 ${esc(show(reads))}</span>`:"");
+}
+
+// Pin values are the bound variables at scan end, never evaluations of
+// arbitrary expressions. A nested result is a link, not a sampled value.
+function instructionPins(n,editable) {
+  if (!n.calls?.length) return "";
+  function item(content,title,attrs="") {
+    return editable && attrs?`<button type="button" ${attrs} title="${esc(title)}">${content}</button>`:
+      `<span title="${esc(title)}">${content}</span>`;
+  }
+  const names={statement:"调用",rhs:"运算",pin:"引脚",condition:"条件",selector:"选择",from:"起点",to:"终点",by:"步长"};
+  const nodes=n.calls.map(call=>{
+    const title=(call.kind==="unknown"?"签名未知 · ":"")+(names[call.role]||"调用")+" · L"+call.line;
+    const head=item(esc(call.name),title,call.renamable?`data-call="${call.id}"`:"");
+    const ports=call.ports.map((p,i)=>{
+      const link=p.child==null?esc(p.value):"↳ "+esc(n.calls[p.child].name);
+      const label=esc(p.formal||p.name);
+      const info=p.type?" · "+p.type:"";
+      const arrow=p.direction==="out"?" → ":p.direction==="arg" && !p.formal?" · ":" ← ";
+      return item(`<b>${label}</b>${arrow}${link}`+(p.variable?tag(p.variable):""),
+        title+info+" · "+p.value+(p.variable?" · 扫描末值":""),p.editable?`data-call="${call.id}" data-port="${i}"`:"");
+    });
+    return `<div class="instruction"><strong>${head}</strong>${ports.join("")}</div>`;
+  });
+  const result=n.kind==="instruction" && n.target?
+    '<div class="result">'+item(esc(n.rhs),"修改运算表达式",'data-action="instruction_rhs"')+
+    item("→ "+esc(n.target)+tag(n.target),"赋值目标 · 扫描末值",'data-action="instruction_target"')+"</div>":"";
+  return `<div class="pins">${nodes.join("")}${result}</div>`;
 }
 function controlHeader(n, editable=false) {
   return (n.controls || []).map((region,i)=>{
     const can=editable && region.fields.some(f=>f.editable);
     const title="第 "+region.line+" 行"+(can?" · 修改控制条件":"");
-    const content=esc(region.text);
+    // A loop index can already be past its upper bound at scan end. These
+    // labels must not be mistaken for the predicate at an earlier iteration.
+    const fields=region.fields.map(f=>f.value.trim().toUpperCase());
+    if (region.counter) fields.push(region.counter);
+    const readings=[...new Set(fields)].filter(k=>hasSample && types.has(pointScope+k));
+    const content=esc(region.text)+(readings.length?'<small>末值 '+readings.map(k=>
+      esc(k)+" = "+esc(text(value(k),k))).join(" · ")+"</small>":"");
     return can?`<button type="button" data-region="${i}" title="${title}">${content}</button>`:
       `<span title="${title}">${content}</span>`;
   }).join('<i>›</i>');
 }
 function networkBody(n,width,editable=false,prefix="") {
-  const parts=[controlHeader(n,editable),executions(n,prefix)];
+  const ran=executions(n,prefix);
+  pointScope=prefix;
   const status=hasSample;
-  if (n.flow_unknown) {
-    parts.push('<span class="uncertain">路径未推导</span>');
-    hasSample=false;
-  }
   try {
-    pointScope=prefix;
+    const parts=[controlHeader(n,editable),ran];
+    if (n.flow_unknown) {
+      parts.push('<span class="uncertain">路径未推导</span>');
+      hasSample=false;
+    }
     const header=parts.filter(Boolean).join("");
-    return (header?'<div class="scope">'+header+"</div>":"")+drawing(n,width);
+    return (header?'<div class="scope">'+header+"</div>":"")+
+      (n.kind==="instruction"?"":drawing(n,width))+instructionPins(n,editable);
   } finally {hasSample=status;pointScope="";}
 }
 function ladder() {
@@ -384,7 +427,7 @@ function events(frame) {
     const hit = selected ? hits.some(([k])=>related(k,selected)) : item.line===line;
     return `<div class="event-row ${hit?"hit":""}">
       <span>${pad(i+1)}</span><button data-source="${item.line}" title="列 ${item.column}">L${item.line} ↗</button>
-      <div><strong>${item.kind==="call"?"调用":"赋值"}　${esc(item.target)}</strong>
+      <div><strong>${item.kind==="call"?"调用":item.kind==="read"?"读取":"赋值"}　${esc(item.target)}</strong>
       <div class="badges">${hits.map(([k,v])=>`<button class="value ${tone(v)}" data-key="${esc(k)}">${esc(k)} = ${esc(text(v,k))}</button>`).join("")}</div></div></div>`;
   }).join("") || '<p class="empty">本次扫描未记录语句事件</p>');
 }

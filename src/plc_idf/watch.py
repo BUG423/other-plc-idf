@@ -27,9 +27,9 @@ def _projection(source):
     body of a loop cannot assert that it ran or that a contact was sampled.
     The older read-only parser also covers non-editable source fragments.
     """
-    from .edit_model import analyze
+    from .edit_units import analyze_unit
     from .backends.watch import BLOCK_PINS, WATCH_TYPES
-    graph = analyze(source)
+    graph = analyze_unit(source)
     if not graph["networks"]:
         return {"declared":{}, **logic_model(source, dynamic=True)}
     declared = {}

@@ -201,3 +201,17 @@ nav button {flex-shrink:0}
 .jump span {font:24px var(--mono); color:#164e83}
 .jump b {font:600 14px var(--mono); color:#164e83}
 @media(max-width:760px){#unknownOnly {margin-left:6px; padding:2px 4px; font-size:11px} .sidebar-top .search {width:43%}}
+
+.scope .ran,.scope .reads {white-space:normal; overflow-wrap:anywhere}
+.scope .reads {flex-basis:100%; color:#24547d}
+.pins,.instruction {display:flex; align-items:center; gap:5px; flex-wrap:wrap}
+.pins {margin:6px 16px 11px; font:12px/1.5 var(--mono); color:#21405a}
+.instruction {border:1px solid #b5cad9; border-radius:5px; background:#f8fbff; overflow:hidden; padding:2px 5px; gap:2px}
+.instruction strong {color:#225985; margin-right:4px; padding:3px 4px; font-weight:650}
+.pins b {font-weight:500; color:#557493}
+#studio .pins button,.pins span {font:inherit; padding:2px 5px; overflow-wrap:anywhere; white-space:normal; min-width:0; max-width:100%}
+#studio .pins button {color:inherit; background:#fff; border:1px solid #e2eaf1; display:inline; text-align:left}
+#studio .pins button:hover {background:#e0efff; border-color:#77ace8}
+.pins .value {margin-left:5px; white-space:nowrap; font-weight:600}
+.pins .result {width:100%; overflow-wrap:anywhere}
+.scope small {font:11px/1.55 var(--mono); color:#526584; margin-left:7px}

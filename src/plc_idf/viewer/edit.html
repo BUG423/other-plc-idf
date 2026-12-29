@@ -19,8 +19,13 @@
   <div id="ednote" role="status" hidden></div>
   <div id="panes">
     <div id="stside">
-      <div class="panehead"><b>ST</b><strong id="filename"></strong><span class="spacer"></span><span id="position"></span></div>
-      <div class="editorwrap">
+      <div class="panehead">
+        <div class="languages"><button id="stMode" aria-pressed="true">ST</button><button id="xmlMode" aria-pressed="false" title="编辑 PLCopen XML，自动重建 ST 和 LD。保存时写 ST，布局和注释可能变化。">XML</button></div>
+        <strong id="filename"></strong><span class="spacer"></span><span id="position"></span>
+        <button id="xmlReset" hidden>放弃本次 XML 修改</button>
+      </div>
+      <textarea id="xmlDraft" aria-label="编辑 PLCopen XML" wrap="off" spellcheck="false" autocomplete="off" hidden></textarea>
+      <div id="stWrap" class="editorwrap">
         <div id="numbers" aria-hidden="true"></div>
         <div id="inputwrap"><pre id="highlight" aria-hidden="true"></pre><textarea id="draft" aria-label="编辑 ST 源码" wrap="off" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" readonly></textarea></div>
       </div>

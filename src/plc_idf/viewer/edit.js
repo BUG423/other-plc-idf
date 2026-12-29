@@ -16,12 +16,14 @@ function createEditor() {
   let active=0, path=0, contactIndex=0, pin="", locked=false, busy=false;
   let history=[], future=[], lastTyped=0, previous="", dragging=null, op=null, level=0;
   let unit="";
+  // The XML buffer may be incomplete while typing. Keep the last valid ST
+  // revision until the matching import and analysis have both succeeded.
+  const xml=$("xmlDraft");
+  let xmlSource=null, xmlPending=false, xmlRequest=0, xmlDebounce;
   const prefix=()=>unit?unit+".":"";
-  let fixedFormat=false;
-  $("ldFormat").onchange=()=>{fixedFormat=true;};
   const row=()=>model?.networks[active], atom=()=>row()?.paths[path]?.[contactIndex];
-  const synced=()=>model && parsed===input.value;
-  const changed=()=>input.value!==saved;
+  const synced=()=>!xmlPending && model && parsed===input.value;
+  const changed=()=>xmlPending || input.value!==saved;
   const same=()=>synced() && input.value===data.source && data.mode!=="offline";
   const note=(message="",warn=false)=>{
     $("ednote").textContent=message;
@@ -40,10 +42,15 @@ function createEditor() {
   function state() {
     $("modified").textContent=locked?"处理中…":changed()?"● 未保存":"已保存";
     $("modified").classList.toggle("dirty",changed());
-    $("undo").disabled=locked || !history.length;
-    $("redo").disabled=locked || !future.length;
-    $("save").disabled=locked || !revision || !changed();
-    $("verify").disabled=locked || busy || !revision;
+    $("undo").disabled=locked || xmlPending || !history.length;
+    $("redo").disabled=locked || xmlPending || !future.length;
+    $("save").disabled=locked || xmlPending || !revision || !changed();
+    $("verify").disabled=locked || xmlPending || busy || !revision;
+    $("download").disabled=xmlPending;
+    $("stMode").disabled=locked || xmlPending;
+    $("xmlMode").disabled=locked || !synced();
+    $("xmlReset").hidden=!xmlPending;
+    xml.readOnly=locked || (!xmlPending && xmlSource!==input.value);
     $("compare").disabled=locked || busy || !revision || !synced();
     $("compare").textContent=changed()?"对比已保存版":"校验 LD 往返";
     $("compare").title=changed()?"逐扫描对比已保存 ST 与当前草稿的接口值":"将 ST 按所选梯形图格式导出并重新导入，逐扫描对比两份程序的接口值";
@@ -56,7 +63,7 @@ function createEditor() {
     $("insert").disabled=locked || !synced() || !(row()?.can_insert || model?.can_insert);
     $("wrap").disabled=locked || !synced() || row()?.wrap_last==null;
     $("wrap").title=$("wrap").disabled?"请先选择可编辑的同层网络":"将当前及后续同层网络放进条件分支或循环";
-    $("import").disabled=$("reload").disabled=locked;
+    $("import").disabled=$("reload").disabled=locked || xmlPending;
     $("rungcount").textContent=synced()?model.networks.length+" 个网络":"";
     if (tab==="edit") $("explanation").textContent=data.mode==="offline"?"离线编辑 · 当前未接入采样":
       same()?"图文同源 · 数值为扫描末值 · 条件分支单独标注":"草稿与采样版本不同 · 左侧和监视页仍显示原版本";
@@ -145,8 +152,12 @@ function createEditor() {
     function add(id,caption,when=true) {
       if (when) tools.push(`<button data-op="${id}">${caption}</button>`);
     }
-    let name="网络 "+pad(active+1)+" · "+(pin?n.target+"."+pin:c?c.variable:n.target||"ST");
-    if (n.editable) {
+    let name="网络 "+pad(active+1)+" · "+(pin?n.target+"."+pin:c?c.variable:n.target||n.calls?.[0]?.name||"ST");
+    if (n.kind==="instruction") {
+      add("instruction_target","改目标",!!n.target);
+      add("instruction_rhs","表达式",!!n.rhs);
+      add("island","编辑整条语句");
+    } else if (n.editable) {
       if (c && !pin && n.kind!=="jump") {
         add("toggle",c.negated?"转常开":"转常闭");
         add("replace","替换"); add("series","＋ 串联"); add("parallel","＋ 并联");
@@ -175,7 +186,8 @@ function createEditor() {
     if (dragging) return;
     state();
     if (!synced()) {
-      graph.innerHTML='<p class="empty">正在同步 ST…</p>'; props.textContent="";return;
+      graph.innerHTML=xmlPending?'<p class="empty">等待有效的 PLCopen XML，上一版 ST 已保留。</p>':
+        '<p class="empty">正在同步 ST…</p>'; props.textContent="";return;
     }
     if (locate && followSelection && selected) {
       const match=model.networks.find(n=>prefix()+n.target===selected || n.paths.flat().some(c=>prefix()+c.variable===selected) ||
@@ -184,7 +196,7 @@ function createEditor() {
     }
     const old=[...graph.querySelectorAll(".drawing")].map(el=>el.scrollLeft);
     const baseline=values, status=hasSample;
-    if (!same()) { values={}; hasSample=false; }
+    if (!same() || unit.startsWith("@")) { values={}; hasSample=false; }
     try {
       graph.innerHTML=model.networks.map((n,i)=>{
         const content=networkBody(n,graph.clientWidth-50,true,prefix());
@@ -205,27 +217,74 @@ function createEditor() {
     model=answer.model; parsed=answer.source;
     unit=model.unit;
     const picker=$("unitPick");
-    picker.replaceChildren(...model.units.map(u=>new Option(u.id?u.name+" · "+u.id:u.name,u.id)));
+    picker.replaceChildren(...model.units.map(u=>new Option(u.kind==="function"?"函数 · "+u.name:
+      u.id?u.name+" · "+u.id:u.name,u.id)));
     picker.value=unit; picker.hidden=model.units.length<2;
-    if (!fixedFormat && model.networks.length) {
-      // Control-flow regions and indexed storage stay explicit in native LD.
-      // Only offer PLCopen as the default for a simple interchange candidate.
-      const native=model.units.length>1 || Object.keys(model.types).some(k=>k.includes("[") || k.includes(".")) ||
-        model.networks.some(n=>n.kind==="st" || n.kind==="jump" || n.flow_unknown || n.dynamic_target);
-      $("ldFormat").value=native?"structured":"plcopen";
-    }
     $("unitInfo").hidden=!unit;
     if (unit) {
       const current=model.units.find(u=>u.id===unit);
       const count=model.units.filter(u=>u.name===current.name).length;
-      $("unitInfo").textContent="观察 "+unit+" · 修改 "+current.name+" 定义会影响全部 "+count+" 个实例";
+      $("unitInfo").textContent=current.kind==="function"?
+        "修改 "+current.name+" 会影响所有调用处 · 函数局部变量没有独立的扫描末值":
+        "观察 "+unit+" · 修改 "+current.name+" 定义会影响全部 "+count+" 个实例";
     }
     active=Math.max(0,Math.min(select??active,model.networks.length-1));
     path=contactIndex=0;pin=""; selected="";
     decorate(); controls(); paint(tab==="edit",true);
     if (select!==null) toSource(); else fromCursor();
     if (model.warnings.length) note(model.warnings.slice(0,2).join(" "),true);
+    if (!xml.hidden && xmlSource!==input.value) refreshXml();
   }
+  function language(useXML) {
+    xml.hidden=!useXML; $("stWrap").hidden=useXML;
+    $("xmlMode").setAttribute("aria-pressed",String(useXML));
+    $("stMode").setAttribute("aria-pressed",String(!useXML));
+    $("filename").textContent=useXML?"PLCopen LD · 保存为 ST":data.editor.name;
+    if (!useXML) {++xmlRequest;syncScroll();}
+    state();
+  }
+  async function refreshXml() {
+    const id=++xmlRequest,source=input.value;
+    xmlSource=null;xml.readOnly=true;
+    xml.value="正在生成 PLCopen XML…";
+    try {
+      const result=await call("export_ld",{source,format:"plcopen"});
+      if (id!==xmlRequest || input.value!==source) return;
+      xml.value=result.xml; xmlSource=source; state();
+    } catch(e) {
+      if (id===xmlRequest) {xmlSource=null;language(false);problem(e);}
+    }
+  }
+  $("xmlMode").onclick=()=>{
+    if (!xml.hidden) return;
+    language(true);
+    if (xmlSource!==input.value) refreshXml();
+    note("XML 改动会重建 ST 和梯形图，原注释与排版可能变化。保存写入 ST，导出 LD 可保留 XML 文件。");
+  };
+  $("stMode").onclick=()=>{language(false);toSource(true);};
+  $("xmlReset").onclick=()=>{
+    clearTimeout(xmlDebounce);++xmlRequest;
+    xmlPending=false;xmlSource=null;language(false);note();controls();paint(true);
+  };
+  xml.oninput=()=>{
+    clearTimeout(xmlDebounce);
+    const id=++xmlRequest;
+    xmlPending=true;note();paint(true);
+    xmlDebounce=setTimeout(async()=>{
+      try {
+        const result=await call("import",{xml:xml.value});
+        if (id!==xmlRequest) return;
+        const answer=await call("analyze",{source:result.source,unit:""});
+        if (id!==xmlRequest) return;
+        if (input.value!==answer.source) remember(input.value);
+        xmlPending=false; xmlSource=answer.source;
+        draft(answer.source,answer,active);
+        note("已从 XML 更新 ST 草稿与梯形图 · 未写入工程。");
+      } catch(e) {
+        if (id===xmlRequest) problem(e);
+      }
+    },260);
+  };
   async function analyze(select=null) {
     const v=++version;
     try {
@@ -257,7 +316,7 @@ function createEditor() {
     else {parsed=null; decorate(); state(); paint(tab==="edit"); if (parse) analyze();}
   }
   function undo(forward=false) {
-    if (locked) return;
+    if (locked || xmlPending) return;
     const [from,to]=forward?[future,history]:[history,future];
     if (!from.length) return;
     to.push(input.value); lastTyped=0; draft(from.pop());
@@ -348,14 +407,15 @@ function createEditor() {
   function edit(id,regionIndex=0) {
     if (locked || !synced()) return;
     const n=row(), c=atom();
-    if (id==="locate") {toSource(true);return;}
+    if (id==="locate") {language(false);toSource(true);return;}
     if (["toggle","up","down","remove","delete"].includes(id)) return change({op:id});
     if (id==="coil" && n.kind!=="coil") return change({op:id,value:n.kind==="set"?"reset":"set"});
     op=id;level=regionIndex;
     const names=Object.keys(model.types);
     const bits=[...names.filter(name=>model.types[name]==="BOOL"),
       ...keys.filter(k=>types.get(k)==="BOOL" && k.startsWith(prefix())).map(k=>k.slice(prefix().length))];
-    const titles={target:"修改赋值目标",rhs:"修改赋值表达式",guard:"编辑分支条件",pin:"编辑功能块引脚",wrap:"添加分支或循环",
+    const titles={port:"编辑指令端口",instruction_name:"修改调用名称",instruction_target:"修改赋值目标",instruction_rhs:"修改运算表达式",
+      target:"修改赋值目标",rhs:"修改赋值表达式",guard:"编辑分支条件",pin:"编辑功能块引脚",wrap:"添加分支或循环",
       control:"修改 "+(n?.controls?.[level]?.kind||"")+" 控制条件",jump:"修改控制跳转",island:"编辑保留的 ST 块",
       replace:"替换触点",series:"串联触点",parallel:"并联支路",insert:"插入网络",coil:"转换为锁存线圈"};
     $("modalTitle").textContent=titles[id];
@@ -368,6 +428,16 @@ function createEditor() {
         ["FOR","FOR 计数循环"],["WHILE","WHILE 循环"],["REPEAT","REPEAT 循环"]])+
         select("同层网络范围","wrapLast",range)+'</div><div id="wrapFields"></div>'+
         '<p id="wrapHelp"></p><pre id="wrapPreview" aria-label="生成的 ST 预览" aria-live="polite"></pre>';
+    } else if (id==="port" || id==="instruction_name") {
+      const fn=n.calls[level.call], p=fn.ports[level.port];
+      form=p?field(fn.name+" · "+(p.formal||p.name)+(p.type?" · "+p.type:""),"arg",p.value,
+        p.direction==="out"?model.writable:names):field("指令或实例名","arg",fn.name);
+      if (fn.kind==="unknown") form+="<p>未找到声明。这里只检查调用格式，需由目标编译器验证引脚类型。</p>";
+      toSource(false,p||fn);
+    } else if (id==="instruction_rhs") {
+      form=field("右侧表达式","arg",n.rhs,names);
+    } else if (id==="instruction_target") {
+      form=field("目标","arg",n.target,model.writable);
     } else if (id==="control") {
       const region=n.controls[level];
       const choices=region.fields.filter(f=>f.editable).map(f=>[f.key,f.label]);
@@ -425,6 +495,7 @@ function createEditor() {
     e.preventDefault();
     if (op==="wrap") return change(wrapRequest());
     let value=$("arg").value.trim();
+    if (op==="port" || op==="instruction_name") return change({op,value,...level});
     if ($("invert")?.checked) value="NOT ("+value+")";
     if (op==="insert") {
       const kind=$("kind").value, dest=$("dest").value.trim();
@@ -448,8 +519,10 @@ function createEditor() {
     const pinName=e.target.closest("[data-pin]")?.dataset.pin;
     const region=e.target.closest("[data-region]")?.dataset.region;
     const action=e.target.closest("[data-action]")?.dataset.action;
+    const fn=e.target.closest("[data-call]")?.dataset;
     choose(Number(id),false,slotOf(e),pinName);
-    if (region!=null) edit("control",Number(region));
+    if (fn) edit(fn.port==null?"instruction_name":"port",{call:Number(fn.call),port:fn.port==null?undefined:Number(fn.port)});
+    else if (region!=null) edit("control",Number(region));
     else if (action && row()?.editable) edit(action);
     else if (pinName && row()?.editable) edit("pin");
     else if (e.target.closest("[data-coil]") && row()?.editable) edit("target");
@@ -481,7 +554,12 @@ function createEditor() {
     if (!from.key.startsWith(prefix())) return note("请拖入当前实例内的变量。",true);
     from.key=from.key.slice(prefix().length);
     const slot=slotOf(e), coil=e.target.closest("[data-coil]"), pin=e.target.closest("[data-pin]")?.dataset.pin;
+    const fn=e.target.closest("[data-port]")?.dataset;
+    const target=e.target.closest("[data-action]")?.dataset.action;
     choose(Number(to),false,slot,pin);
+    if (fn) return change({op:"port",call:Number(fn.call),port:Number(fn.port),value:from.key});
+    if (target==="instruction_target") return change({op:target,value:from.key});
+    if (row()?.kind==="instruction") return note("请将变量拖到对应的指令端口。",true);
     const action=pin?"pin":coil?"target":slot?"replace":e.shiftKey?"parallel":atom()?"series":"rhs";
     change({op:action,value:slot && atom()?.negated?"NOT "+from.key:from.key,pin});
   };
@@ -512,7 +590,7 @@ function createEditor() {
     if (tab!=="edit" || $("editModal").open || !(e.metaKey||e.ctrlKey)) return;
     const k=e.key.toLowerCase();
     if (k==="s") {e.preventDefault();$("save").click();}
-    if (k==="z" || k==="y") {e.preventDefault();undo(k==="y"||e.shiftKey);}
+    if ((k==="z" || k==="y") && e.target!==xml) {e.preventDefault();undo(k==="y"||e.shiftKey);}
   });
   window.addEventListener("beforeunload",e=>{if(changed()){e.preventDefault();e.returnValue=true;}});
   $("restartLocal").onclick=async ()=>{
@@ -553,7 +631,8 @@ function createEditor() {
   $("xmlout").onclick=async ()=>{
     const source=input.value,format=$("ldFormat").value;
     try {
-      const result=await call("export_ld",{source,format});
+      const result=format==="plcopen" && xmlSource===source && !xmlPending?
+        {xml:xml.value}:await call("export_ld",{source,format});
       if (input.value!==source) return note("草稿已改变，请重新导出。",true);
       const base=data.editor.name.replace(/\.st$/i,"");
       if (format==="structured") {
@@ -585,18 +664,20 @@ function createEditor() {
     const file=e.target.files[0];e.target.value="";
     if (!file) return;
     if (file.size>4*1024*1024) return note("梯形图文件上限为 4 MiB",true);
-    const before=input.value;
+    const before=input.value, beforeRequest=xmlRequest;
     try {
       const xml=await file.text();
       const native=file.name.toLowerCase().endsWith(".json");
       const map_io=!native && data.target==="open-linux" && /\baddress\s*=/i.test(xml)
         && confirm("文件含地址。将支持的 BOOL 地址改为本地内存变量？不保留物理绑定。");
       const result=await call("import",native?{graph:xml,format:"structured"}:{xml,map_io});
-      if (before!==input.value) return note("草稿已改变，请重新导入。",true);
+      if (before!==input.value || beforeRequest!==xmlRequest || xmlPending)
+        return note("草稿已改变，请重新导入。",true);
       const mapped=Object.keys(result.memory_mappings||{}).length;
       const details=native?"保留图内的 ST 声明与任务。":`其中 ${mapped} 个地址将转为内存变量。任务周期 ${result.cycle_ms} ms。`;
       if (!confirm(`导入 ${result.networks} 个网络到当前草稿？${details}工程的接口清单不会自动更改，可撤销。`)) return;
-      remember(input.value);active=0;unit="";fixedFormat=true;
+      remember(input.value);active=0;unit="";
+      xmlSource=null;
       $("ldFormat").value=native?"structured":"plcopen";draft(result.source);
       note("已导入草稿。请核对接口与任务设置，保存前不会替换工程文件。");
     } catch(e) {problem(e);}

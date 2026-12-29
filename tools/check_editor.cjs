@@ -111,16 +111,25 @@ async function checkControl(page) {
   const draft = page.locator("#draft");
   const source = await draft.inputValue();
   const row = page.locator('#draftgraph [data-id="11"]');
-  assert.equal(await page.inputValue("#ldFormat"),"structured");
+  assert.equal(await page.inputValue("#ldFormat"),"plcopen");
+  const plcFile=page.waitForEvent("download");
+  await page.click("#xmlout");
+  const file=await (await plcFile).path();
+  const exchange=readFileSync(file,"utf8");
+  for (const tag of ["<array", "<jump", "<return", "<label"]) assert(exchange.includes(tag));
+  assert(!exchange.includes("<ST") && !exchange.includes("addData"));
+  await page.selectOption("#ldFormat","structured");
   const download=page.waitForEvent("download");
   await page.click("#xmlout");
   const path=await (await download).path();
   const graph=JSON.parse(readFileSync(path,"utf8"));
   assert.equal(graph.schema,"plcidf.structured-ld.v1");
+  await page.selectOption("#ldFormat","plcopen");
   await page.click("#compare");
   await page.waitForFunction(()=>document.getElementById("ednote").textContent.includes("所测接口值一致"),null,{timeout:60000});
   assert.match(await page.locator("#ednote").innerText(), /22 次扫描 · 11 个接口/);
   assert.match(await row.locator(".ran").innerText(), /执行 3 次 · 120 → 350 → 700/);
+  assert.match(await row.locator(".reads").innerText(),/TRAY\[1\] = 120 → TRAY\[2\] = 230 → TRAY\[3\] = 350/);
   // VALID is reset before the CASE and written again after the CASE.
   // The first coil stays de-energized even though its final value is 1.
   const cleared=page.locator('#draftgraph [data-id="8"]');
@@ -181,9 +190,59 @@ async function checkControl(page) {
   await page.waitForFunction(()=>document.getElementById("ednote").textContent.includes("105/105"),null,{timeout:60000});
   await page.click("#undo");
   await page.waitForFunction(s=>document.getElementById("draft").value===s,source);
+  // Inline XML -> ST -> LD, then nested SEL pin -> ST -> XML.
+  await page.click("#xmlMode");
+  const xml=page.locator("#xmlDraft");
+  await page.waitForFunction(()=>document.getElementById("xmlDraft").value.includes("<jump"));
+  const original=await xml.inputValue();
+  await xml.fill("<project>");
+  await page.waitForSelector("#ednote.warn");
+  assert(await page.isDisabled("#save"));
+  assert.equal(await draft.inputValue(),source);
+  await xml.fill(original.replace("<expression>3000</expression>","<expression>2999</expression>"));
+  await page.waitForFunction(()=>document.getElementById("draft").value.includes("2999"));
+  assert.match(await row.innerText(), /1 TO 3 DO/);
+  const pin=page.locator('#draftgraph [data-id="1"] [data-call="1"][data-port="1"]');
+  await pin.click();
+  assert.equal(await page.inputValue("#arg"),"A_G");
+  await page.fill("#arg","B_G");
+  await page.click('#editform [type="submit"]');
+  await page.waitForFunction(()=>document.getElementById("xmlDraft").value.includes("<expression>B_G</expression>") &&
+    !document.getElementById("draft").value.includes("SEL(REVERSE, A_G, C_G)"));
+  assert((await draft.inputValue()).includes("SEL(REVERSE, B_G, C_G)"));
+  await page.click("#stMode");
+  await page.click("#undo");
+  await page.waitForFunction(()=>document.getElementById("draft").value.includes("SEL(REVERSE, A_G, C_G)"));
+  await page.click("#undo");
+  await page.waitForFunction(s=>document.getElementById("draft").value===s,source);
+  page.once("dialog",dialog=>dialog.accept());
+  await page.locator("#xml").setInputFiles({name:"program.ld.xml",mimeType:"application/xml",buffer:readFileSync(file)});
+  await page.waitForFunction(()=>document.getElementById("draft").value.includes("IF ((MODE = 1)"));
+  assert.equal(await page.locator("#draftgraph .network").count(),22);
 }
 
 async function checkInstances(page) {
+  await page.selectOption("#unitPick","@MYINVERT");
+  await page.waitForFunction(()=>document.getElementById("unitInfo").textContent.includes("所有调用处"));
+  assert.equal(await page.locator("#draftgraph .ran").count(),0);
+  assert.match(await page.locator("#draftgraph").innerText(), /未知/);
+  await page.click('[data-op="toggle"]');
+  await page.waitForFunction(()=>document.getElementById("draft").value.includes("MYINVERT := BITIN;"));
+  await page.click("#undo");
+  await page.waitForFunction(()=>!document.getElementById("unitPick").disabled);
+  await page.selectOption("#unitPick","");
+  const call=page.locator('#draftgraph [data-call="0"][data-port="0"]').first();
+  await call.click();
+  assert.equal(await page.inputValue("#arg"),"HEARTBEAT");
+  await page.fill("#arg","TRUE");
+  await page.click('#editform [type="submit"]');
+  await page.waitForFunction(()=>document.getElementById("draft").value.includes("MYINVERT(TRUE)"));
+  await page.click("#undo");
+  await page.waitForFunction(()=>!document.getElementById("unitPick").disabled);
+  await page.click("#xmlMode");
+  await page.waitForFunction(()=>document.getElementById("xmlDraft").value.includes('pouType="functionBlock"'));
+  assert.match(await page.inputValue("#xmlDraft"),/pouType="function"/);
+  await page.click("#stMode");
   for (const [key, expected] of [["FIRST", "1"], ["SECOND", "0"]]) {
     await page.selectOption("#unitPick",key);
     await page.waitForFunction(k=>document.getElementById("unitInfo").textContent.includes(k),key);
@@ -263,12 +322,16 @@ async function checkLive(page, receipt) {
         const file=join(dir,"main.st");
         const source=readFileSync(file,"utf8");
         // Non-retained BOOLs in a 20 ms memory task, inverse instance inputs.
-        writeFileSync(file,`FUNCTION_BLOCK MIRROR
+        writeFileSync(file,`FUNCTION MYINVERT : BOOL
+VAR_INPUT BITIN : BOOL; END_VAR
+MYINVERT := NOT BITIN;
+END_FUNCTION
+FUNCTION_BLOCK MIRROR
 VAR_INPUT BITIN : BOOL; END_VAR
 VAR_OUTPUT BITOUT : BOOL; END_VAR
 BITOUT := BITIN;
 END_FUNCTION_BLOCK
-`+source.replace("END_VAR","FIRST, SECOND : MIRROR;\nEND_VAR\nFIRST(BITIN:=TRUE); SECOND(BITIN:=FALSE);"));
+`+source.replace("END_VAR","FIRST, SECOND : MIRROR;\nPULSE : BOOL;\nEND_VAR\nPULSE := MYINVERT(HEARTBEAT);\nFIRST(BITIN:=TRUE); SECOND(BITIN:=FALSE);"));
         await session(browser,dir,"--live",checkInstances);
       }
     }

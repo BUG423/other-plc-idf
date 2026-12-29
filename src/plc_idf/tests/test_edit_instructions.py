@@ -80,6 +80,11 @@ def test_custom_function_and_control_header_are_source_linked_but_not_executed()
     assert _edit(SOURCE, "2", network=1, port=1) == SOURCE.replace("Amount, 0)", "Amount, 2)")
     assert _edit(SOURCE, "Other", op="instruction_target") == SOURCE.replace(
         "Total := TwicePlus(Amount, 1);\nIF", "Other := TwicePlus(Amount, 1);\nIF")
+    assert _edit(SOURCE, "TriplePlus(Amount, 2) + 1", op="instruction_rhs") == SOURCE.replace(
+        "Total := TwicePlus(Amount, 1);\nIF", "Total := TriplePlus(Amount, 2) + 1;\nIF")
+    for invalid in ("FALSE", "Total; RETURN", "Unknown(1, 2)"):
+        with pytest.raises(ValueError):
+            _edit(SOURCE, invalid, op="instruction_rhs")
     assert _edit(SOURCE, "Total := Amount;", op="island") == SOURCE.replace(
         "Total := TwicePlus(Amount, 1);\nIF", "Total := Amount;\nIF")
 
