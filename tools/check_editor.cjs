@@ -111,6 +111,15 @@ async function checkControl(page) {
   const draft = page.locator("#draft");
   const source = await draft.inputValue();
   const row = page.locator('#draftgraph [data-id="11"]');
+  assert.equal(await page.inputValue("#ldFormat"),"structured");
+  const download=page.waitForEvent("download");
+  await page.click("#xmlout");
+  const path=await (await download).path();
+  const graph=JSON.parse(readFileSync(path,"utf8"));
+  assert.equal(graph.schema,"plcidf.structured-ld.v1");
+  await page.click("#compare");
+  await page.waitForFunction(()=>document.getElementById("ednote").textContent.includes("所测接口值一致"),null,{timeout:60000});
+  assert.match(await page.locator("#ednote").innerText(), /22 次扫描 · 11 个接口/);
   assert.match(await row.locator(".ran").innerText(), /执行 3 次 · 120 → 350 → 700/);
   assert.equal(await page.locator("#draftgraph .jump").count(),2);
   assert.equal(await page.locator("#unknownOnly").innerText(),"未知 0");
@@ -138,6 +147,10 @@ async function checkControl(page) {
   await page.selectOption("#controlField","labels");
   await page.fill("#arg","0..1");
   await page.click('#editform [type="submit"]');
+  await page.waitForFunction(s=>document.getElementById("draft").value===s,source);
+  await draft.fill(source.replace("1 TO 3 DO","1 TO 2 DO"));
+  page.once("dialog",dialog=>dialog.accept());
+  await page.locator("#xml").setInputFiles({name:"program.ld.json",mimeType:"application/json",buffer:readFileSync(path)});
   await page.waitForFunction(s=>document.getElementById("draft").value===s,source);
 }
 

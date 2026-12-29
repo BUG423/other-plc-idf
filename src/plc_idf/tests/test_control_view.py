@@ -31,3 +31,4 @@ def test_computed_subscript_does_not_claim_a_static_read():
     data = _projection("PROGRAM MAIN VAR I:INT; B:ARRAY[1..4] OF BOOL; Y:BOOL; END_VAR Y:=B[I]; END_PROGRAM")
     assert data["networks"][0]["paths"][0][0]["unobserved"]
     assert "B[I]" not in data["declared"] and "B[1]" in data["declared"]
+    assert data["indexed"] == {"1":["B"]}

@@ -40,8 +40,43 @@ def _convert(xml, **options):
     return result
 
 
+def _structured_source(contents):
+    from .structured_ld import import_graph
+    if not isinstance(contents, str) or len(contents.encode()) > MAX_XML:
+        raise ValueError("结构化梯形图文件上限为 4 MiB")
+    try:
+        return _source(import_graph(vr._json(contents.lstrip("\ufeff"))))
+    except RecursionError:
+        raise ValueError("结构化梯形图嵌套过深") from None
+
+
+def _structured_text(source):
+    from .structured_ld import export_graph
+    contents = json.dumps(export_graph(source), ensure_ascii=False, indent=2)+"\n"
+    if _structured_source(contents) != source:
+        raise ValueError("图形重建的 ST 与原文不同，未导出文件。")
+    return contents
+
+
+def export_graph_file(path, folder):
+    """Write a new, re-imported PLC-IDF structured graph for one ST file.
+
+    Input is UTF-8 with optional BOM. Preserve normalized source text, with
+    LF line endings. Refuse existing paths. No compilation or device access.
+    """
+    source = _source(vr._read(path, MAX_SOURCE_BYTES).decode("utf-8-sig"))
+    contents = _structured_text(source)
+    folder.mkdir()
+    target = folder / "program.ld.json"
+    with target.open("x", encoding="utf-8") as stream:
+        stream.write(contents)
+    return {"ok":True, "status":"exported-structured-ld", "outputs":{target.name:str(target)},
+            "source_sha256":vr._sha(source.encode()), "reimport_checked":True,
+            "compiled":False, "device_access":False}
+
+
 def import_file(args):
-    """Import UTF-8 LD XML into a new .st file or new memory-only project.
+    """Import LD XML to ST or a memory project, or structured JSON to ST.
 
     The CLI supplies source, output/new_project, program_name and cycle_ms.
     No existing paths are overwritten. Errors raise ValueError/OSError.
@@ -49,6 +84,15 @@ def import_file(args):
     """
     from .targets import get_profile
     project = args.new_project
+    if args.source.suffix.lower() == ".json":
+        if (project or args.program_name or args.cycle_ms is not None or args.map_io or
+                not args.output or args.output.suffix.lower() != ".st"):
+            raise ValueError("structured LD preserves the original program, use --output NEW.st only")
+        source = _structured_source(vr._read(args.source, MAX_XML).decode("utf-8-sig"))
+        with args.output.open("x", encoding="utf-8") as stream:
+            stream.write(source)
+        return {"ok":True, "status":"imported-structured-ld", "output":str(args.output.resolve()),
+                "source_sha256":vr._sha(source.encode()), "compiled":False, "device_access":False}
     if project and args.program_name and args.program_name.upper() != "MAIN":
         raise ValueError("--new-project requires MAIN")
     parsed = _convert(vr._read(args.source, MAX_XML).decode("utf-8-sig"),
@@ -181,11 +225,11 @@ class Document:
         finally:
             self.running.release()
 
-    def compare(self, text, revision, *, roundtrip=False):
+    def compare(self, text, revision, *, roundtrip=False, structured=False):
         """Compare every declared I/O on two fresh, isolated scenario runs.
 
         Compare the saved revision to a draft, or the draft to ST imported
-        from its typed LD graph. Returns scan counts, identities, acceptance
+        from its typed XML or structured graph. Returns scan counts, identities, acceptance
         status and the first observed difference. No disk source is replaced.
         Refuse changed inputs or unbound results rather than infer equivalence.
         """
@@ -193,7 +237,9 @@ class Document:
         if original["revision"] != revision:
             raise Conflict("已保存版本发生变化，请重新载入后对比。")
         baseline = text if roundtrip else original["source"]
-        if roundtrip:
+        if roundtrip and structured:
+            text = _structured_source(_structured_text(text))
+        elif roundtrip:
             from .ladder_import import import_ld
             text = import_ld(self.export_xml(text), program_name="MAIN",
                              cycle_ms=self.manifest["task"]["cycle_ms"])
@@ -201,7 +247,9 @@ class Document:
         second = self.verify(text)
         if self.read() != original:
             raise Conflict("对比期间 ST 文件发生变化，请重新载入。")
-        return _compare_views(first, second, roundtrip)
+        result = _compare_views(first, second, roundtrip)
+        result["format"] = ("structured" if structured else "plcopen") if roundtrip else "draft"
+        return result
 
     def export_xml(self, text):
         """Return a standalone LD document for a supported in-memory draft.
@@ -229,6 +277,10 @@ class Document:
             with self.lock:
                 return self.restart(body)
         if action == "import":
+            if body.get("format") == "structured":
+                text = _structured_source(body.get("graph"))
+                return {"source": text, "format":"structured",
+                        "networks":len(analyze_unit(text)["networks"])}
             options = {}
             if self.manifest["schema_version"] == 2:
                 options = {"program_name": "MAIN", "cycle_ms": self.manifest["task"]["cycle_ms"],
@@ -240,11 +292,14 @@ class Document:
         if action == "verify":
             return self.verify(source)
         if action == "export_ld":
+            if body.get("format") == "structured":
+                return {"graph": _structured_text(source)}
             return {"xml": self.export_xml(source)}
         if action == "compare":
             if self.backend is None or self.manifest["schema_version"] != 2:
                 raise ValueError("仅 edit --verify 可对比本地场景")
-            return self.compare(source, body.get("revision"), roundtrip=body.get("roundtrip") is True)
+            return self.compare(source, body.get("revision"), roundtrip=body.get("roundtrip") is True,
+                                structured=body.get("format") == "structured")
         unit = body.get("unit", "")
         if not isinstance(unit, str):
             raise ValueError("无效的程序单元")

@@ -238,7 +238,8 @@ function drawing(r, available) {
         from=x+dx; v=and(v,closed(c));
       });
       html+=wire(from,y,end,y,v);
-      if (!path.length) html+=label((start+end)/2,y-9,r.paths.length?"TRUE":"FALSE",tone(v));
+      if (!path.length && !r.flow_unknown)
+        html+=label((start+end)/2,y-9,r.paths.length?"TRUE":"FALSE",tone(v));
     });
   }
   if (block) {
@@ -249,9 +250,9 @@ function drawing(r, available) {
     const dx = actionWidth/2-18;
     html+=wire(end,cy,target-dx,cy,total)+wire(target+dx,cy,right,cy,total);
     html+=`<rect class="block" x="${target-dx}" y="${cy-29}" width="${dx*2}" height="58" rx="4"/>`;
-    html+=label(target,cy-7,r.expression+" → "+r.target,"label "+picked(r.target));
+    html+='<g data-action="rhs">'+label(target,cy-7,r.expression+" → "+r.target,"label "+picked(r.target))+"</g>";
     const result=r.dynamic_target?null:value(r.target);
-    html+=label(target,cy+16,text(result,r.target),tone(result));
+    html+='<g data-action="target">'+label(target,cy+16,text(result,r.target),tone(result))+"</g>";
   } else {
     html+=wire(end,cy,target-15,cy,total)+'<g data-coil="">'+drawCoil(r,target,cy,total)+"</g>";
     html+=wire(target+15,cy,right,cy,r.kind==="coil"?(r.dynamic_target?null:value(r.target)):total);
@@ -325,12 +326,14 @@ function ladder() {
 function source() {
   const keyword = /\b(PROGRAM|END_PROGRAM|VAR|VAR_INPUT|VAR_OUTPUT|END_VAR|IF|THEN|ELSIF|ELSE|END_IF|NOT|AND|OR|XOR|MOD|TRUE|FALSE|CONFIGURATION|END_CONFIGURATION|RESOURCE|END_RESOURCE|TASK)\b/gi;
   return '<div class="code">'+data.source.split("\n").map((s,i)=>{
-    const refs = lineKeys(i+1);
+    const arrays = data.indexed?.[i+1] || [];
+    const refs = [...new Set([...lineKeys(i+1), ...arrays.flatMap(keysFor).slice(0,64)])];
     const hit = line===i+1 || refs.includes(selected);
     const comment = /^\s*(\(\*|\/\/|\*)/.test(s);
     const html = comment ? esc(s) : esc(s).replace(keyword,"<b>$1</b>");
     return `<div class="line ${hit?"hit":""} ${comment?"comment":""}" data-line="${i+1}">
       <span>${i+1}</span><div class="statement"><code>${html}</code><div class="badges">`+
+      (arrays.length?'<span class="array-note">动态下标 · 组内扫描末值</span>':"")+
       refs.map(k=>`<button class="value ${tone(value(k))}" data-key="${esc(k)}">${esc(k)} = ${esc(text(value(k),k))}</button>`).join("")+
       "</div></div></div>";
   }).join("")+"</div>";

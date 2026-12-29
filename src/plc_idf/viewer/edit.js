@@ -17,6 +17,8 @@ function createEditor() {
   let history=[], future=[], lastTyped=0, previous="", dragging=null, op=null, level=0;
   let unit="";
   const prefix=()=>unit?unit+".":"";
+  let fixedFormat=false;
+  $("ldFormat").onchange=()=>{fixedFormat=true;};
   const row=()=>model?.networks[active], atom=()=>row()?.paths[path]?.[contactIndex];
   const synced=()=>model && parsed===input.value;
   const changed=()=>input.value!==saved;
@@ -46,6 +48,7 @@ function createEditor() {
     $("compare").textContent=changed()?"对比已保存版":"校验 LD 往返";
     $("compare").title=changed()?"逐扫描对比已保存 ST 与当前草稿的接口值":"将 ST 导出为 PLCopen LD 并重新导入，对比两份程序的每次扫描";
     $("xmlout").disabled=locked || !synced();
+    $("ldFormat").disabled=locked || busy;
     $("unitPick").disabled=locked || !synced();
     $("restartLocal").disabled=locked || changed() || !revision;
     $("restartLocal").title=changed()?"先保存 ST 再重新编译":"以初始状态重新启动本机程序";
@@ -85,8 +88,11 @@ function createEditor() {
       const matches=bound?keysFor(ref):[];
       return matches.length?matches:[ref];
     }));
+    const arrays=bound?model.indexed?.[cursorLine]||[]:[];
+    for (const array of arrays)
+      for (const key of keysFor(prefix()+array)) names.add(key);
     const caption=bound?"扫描末值":data.mode==="offline"?"未采样":"未绑定";
-    const html='<b>L'+cursorLine+' · '+caption+'</b>'+[...names].map(key=>{
+    const html='<b>L'+cursorLine+' · '+caption+(arrays.length?" · 数组全组":"")+'</b>'+[...names].map(key=>{
       const v=bound?value(key):null;
       return `<span class="value ${tone(v)}">${esc(key)} = ${esc(text(v,key))}</span>`;
     }).join("");
@@ -199,6 +205,13 @@ function createEditor() {
     const picker=$("unitPick");
     picker.replaceChildren(...model.units.map(u=>new Option(u.id?u.name+" · "+u.id:u.name,u.id)));
     picker.value=unit; picker.hidden=model.units.length<2;
+    if (!fixedFormat && model.networks.length) {
+      // Control-flow regions and indexed storage stay explicit in native LD.
+      // Only offer PLCopen as the default for a simple interchange candidate.
+      const native=model.units.length>1 || Object.keys(model.types).some(k=>k.includes("[") || k.includes(".")) ||
+        model.networks.some(n=>n.kind==="st" || n.kind==="jump" || n.flow_unknown || n.dynamic_target);
+      $("ldFormat").value=native?"structured":"plcopen";
+    }
     $("unitInfo").hidden=!unit;
     if (unit) {
       const current=model.units.find(u=>u.id===unit);
@@ -363,8 +376,10 @@ function createEditor() {
     if (id==null || locked || !synced()) return;
     const pinName=e.target.closest("[data-pin]")?.dataset.pin;
     const region=e.target.closest("[data-region]")?.dataset.region;
+    const action=e.target.closest("[data-action]")?.dataset.action;
     choose(Number(id),false,slotOf(e),pinName);
     if (region!=null) edit("control",Number(region));
+    else if (action && row()?.editable) edit(action);
     else if (pinName && row()?.editable) edit("pin");
     else if (e.target.closest("[data-coil]") && row()?.editable) edit("target");
   };
@@ -460,22 +475,29 @@ function createEditor() {
   }
   $("download").onclick=()=>download(input.value,data.editor.name,"text/plain;charset=utf-8");
   $("xmlout").onclick=async ()=>{
-    const source=input.value;
+    const source=input.value,format=$("ldFormat").value;
     try {
-      const result=await call("export_ld",{source});
+      const result=await call("export_ld",{source,format});
       if (input.value!==source) return note("草稿已改变，请重新导出。",true);
-      download(result.xml,data.editor.name.replace(/\.st$/i,"")+".ld.xml","application/xml;charset=utf-8");
-      note("已导出 PLCopen LD · 图形连线和类型已回读 · 未执行程序");
+      const base=data.editor.name.replace(/\.st$/i,"");
+      if (format==="structured") {
+        download(result.graph,base+".ld.json","application/json;charset=utf-8");
+        note("已导出 PLC-IDF 结构化梯形图 · 重建 ST 与草稿一致 · 未执行程序");
+      } else {
+        download(result.xml,base+".ld.xml","application/xml;charset=utf-8");
+        note("已导出 PLCopen LD · 图形连线和类型已回读 · 未执行程序");
+      }
     } catch(e) {problem(e);}
   };
   $("compare").onclick=async ()=>{
-    const source=input.value, base=revision, roundtrip=!changed();
+    const source=input.value, base=revision, roundtrip=!changed(),format=$("ldFormat").value;
     busy=true;state();note("正在编译两份本地程序，并对比每一次扫描的接口值…");
     try {
-      const report=await call("compare",{source,revision,roundtrip});
+      const report=await call("compare",{source,revision,roundtrip,format});
       if (input.value!==source || base!==revision) return note("草稿或已保存版已变化，未采用旧版对比结果。",true);
       const f=report.first;
-      const title=(roundtrip?"ST → LD → ST":"已保存版 → 草稿")+" · "+report.scans+" 次扫描 · "+report.interfaces+" 个接口";
+      const title=(roundtrip?format==="structured"?"ST → 结构化 LD → ST":"ST → PLCopen LD → ST":"已保存版 → 草稿")+
+        " · "+report.scans+" 次扫描 · "+report.interfaces+" 个接口";
       const failed=report.runs.some(run=>run.summary.failed);
       const detail=f?"首处差异 "+f.scenario+"  #"+f.scan+"  "+f.elapsed_ms+" ms  "+f.signal+
         "  "+text(f.before,f.signal)+" → "+text(f.after,f.signal)+" · 共 "+report.differences+" 处差异":"所测接口值一致";
@@ -486,16 +508,21 @@ function createEditor() {
   $("xml").onchange=async e=>{
     const file=e.target.files[0];e.target.value="";
     if (!file) return;
-    if (file.size>4*1024*1024) return note("XML 文件上限为 4 MiB",true);
+    if (file.size>4*1024*1024) return note("梯形图文件上限为 4 MiB",true);
+    const before=input.value;
     try {
       const xml=await file.text();
-      const map_io=data.target==="open-linux" && /\baddress\s*=/i.test(xml)
+      const native=file.name.toLowerCase().endsWith(".json");
+      const map_io=!native && data.target==="open-linux" && /\baddress\s*=/i.test(xml)
         && confirm("文件含地址。将支持的 BOOL 地址改为本地内存变量？不保留物理绑定。");
-      const result=await call("import",{xml,map_io});
+      const result=await call("import",native?{graph:xml,format:"structured"}:{xml,map_io});
+      if (before!==input.value) return note("草稿已改变，请重新导入。",true);
       const mapped=Object.keys(result.memory_mappings||{}).length;
-      if (!confirm(`导入 ${result.networks} 个网络到当前草稿？其中 ${mapped} 个地址将转为内存变量。任务周期 ${result.cycle_ms} ms。工程的接口清单不会自动更改，可撤销。`)) return;
-      remember(input.value); active=0;draft(result.source);
-      note("已导入草稿。接口不同时请用 ladder import --new-project 创建独立工程。");
+      const details=native?"保留图内的 ST 声明与任务。":`其中 ${mapped} 个地址将转为内存变量。任务周期 ${result.cycle_ms} ms。`;
+      if (!confirm(`导入 ${result.networks} 个网络到当前草稿？${details}工程的接口清单不会自动更改，可撤销。`)) return;
+      remember(input.value);active=0;unit="";fixedFormat=true;
+      $("ldFormat").value=native?"structured":"plcopen";draft(result.source);
+      note("已导入草稿。请核对接口与任务设置，保存前不会替换工程文件。");
     } catch(e) {problem(e);}
   };
   $("verify").onclick=async ()=>{

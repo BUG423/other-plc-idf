@@ -125,7 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(handler=_cmd_model)
     p = commands.add_parser("ladder", help="Exchange supported ST and PLCopen LD")
     actions = p.add_subparsers(dest="ladder_action", required=True)
-    action = actions.add_parser("import", help="Convert supported PLCopen LD XML to a new ST file or project")
+    action = actions.add_parser("import", help="Convert LD XML or structured .ld.json to a new ST file")
     action.add_argument("source", type=Path)
     out = action.add_mutually_exclusive_group(required=True)
     out.add_argument("--output", type=Path)
@@ -144,6 +144,8 @@ def build_parser() -> argparse.ArgumentParser:
                          help="Ordered Boolean networks, XOR, self-hold and conditional set/reset")
     formats.add_argument("--typed", action="store_true",
                          help="Typed IEC operations, stateful blocks and periodic task")
+    formats.add_argument("--structured", action="store_true",
+                         help="PLC-IDF structured networks and control flow in program.ld.json")
     common(action)
     action.set_defaults(handler=_cmd_ladder)
     return parser
@@ -365,6 +367,11 @@ def _cmd_import(args, cfg=None):
 
 def _cmd_ladder(args, cfg=None):
     from .ladder import export_files
+    if args.structured:
+        from .editor import export_graph_file
+        if args.program_name is not None:
+            raise ValueError("structured graphs retain the original program name")
+        return _emit(args, export_graph_file(args.source, args.output_dir))
     result = export_files(args.source, args.output_dir, program_name=args.program_name,
                           extended=args.extended, typed=args.typed)
     result.setdefault("ok", True)

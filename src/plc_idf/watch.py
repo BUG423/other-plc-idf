@@ -42,7 +42,7 @@ def _projection(source):
         if n["kind"] == "block":
             for k in (*n["inputs"], *n["results"]):
                 declared.setdefault(n["target"]+"."+k, n["pin_types"][k])
-    return {**{k:graph[k] for k in ("networks", "references", "warnings")},
+    return {**{k:graph[k] for k in ("networks", "references", "warnings", "indexed")},
             "declared": declared}
 
 

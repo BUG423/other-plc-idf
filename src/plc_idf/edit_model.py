@@ -251,7 +251,18 @@ class _Editor(_Controls):
                      can_insert=n["editable"] and n["kind"] != "jump" and not re.search(r"//|\(\*", tail),
                      can_delete=n["editable"] and self.scope_sizes[self.scopes[i]] > 1
                      and not self.attached_comment(n))
-        return {"networks": self.networks, "warnings": self.warnings,
+        # A dynamic subscript cannot be bound to one element from a later
+        # scan-end index. Offer its actual array as a separate group instead.
+        indexed = {}
+        if self.arrays:
+            for word, token in zip(self.words[self.first:self.last], self.tokens[self.first:self.last]):
+                if token.start() >= self.body and self.is_dynamic(word):
+                    root = "".join(word.partition("[")[0].split())
+                    if root in self.arrays:
+                        row = indexed.setdefault(str(self.line(token.start())), [])
+                        if root not in row:
+                            row.append(root)
+        return {"networks": self.networks, "warnings": self.warnings, "indexed": indexed,
                 "types": self.types, "writable": [k for k in self.types if self.writable(k)],
                 "references": self.references(), "source_sha256": _sha(self.source),
                 "can_insert": not self.networks}
