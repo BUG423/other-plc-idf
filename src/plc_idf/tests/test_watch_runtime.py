@@ -65,9 +65,10 @@ def test_malformed_time_rejected(value):
 def test_watch_fields_cannot_be_duplicated_or_injected():
     with pytest.raises(ValueError, match="duplicate"):
         _json_loads('{"watch":{"ENABLED":true,"ENABLED":false}}')
-    types = {"TIMER.NESTED.Q": "BOOL"}
+    # Dotted nested paths are now valid. Empty components are never valid.
+    types = {"TIMER..NESTED.Q": "BOOL"}
     with pytest.raises(ValueError, match="watch name"):
-        validate_watch({"watch_types": types, "watch": {"TIMER.NESTED.Q": True}}, types)
+        validate_watch({"watch_types": types, "watch": {"TIMER..NESTED.Q": True}}, types)
 
 
 def test_pin_allowlist_matches_pinned_compiler_headers(real_toolchain):

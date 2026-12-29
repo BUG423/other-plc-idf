@@ -1,12 +1,13 @@
 """Read-only, end-of-scan observations for a local MatIEC MAIN instance.
 
-Only direct scalar fields and selected standard block pins are sampled. They
-are separate from the project's writable input image and asserted outputs.
-Neither a statement execution trace nor physical device I/O is inferred.
+Watch values are separate from the project's writable input image and
+asserted outputs. Additional scalar leaves in composite memory are handled
+by watch_layout. No device I/O is inferred.
 """
 from __future__ import annotations
 
 import re
+import sys
 
 from plc_idf.open_contract import SUPPORTED_TYPES, validate_value
 
@@ -16,7 +17,10 @@ from plc_idf.open_contract import SUPPORTED_TYPES, validate_value
 # nested blocks and 64-bit integer counters (lossy in browser JSON numbers).
 _EDGE = {"CLK": "BOOL", "Q": "BOOL"}
 _TIMER = {"IN": "BOOL", "PT": "TIME", "Q": "BOOL", "ET": "TIME"}
-_WATCH_NAME = re.compile(r"[A-Z_][A-Z0-9_]*(?:\.[A-Z_][A-Z0-9_]*)?")
+_WATCH_NAME = re.compile(r"[A-Z_][A-Z0-9_]*(?:\.[A-Z_][A-Z0-9_]*|\[-?\d+(?:,-?\d+)*\])*", re.ASCII)
+_WATCH_INT = {"SINT": (-128, 127), "USINT": (0, 255), "BYTE": (0, 255),
+              "WORD": (0, 65535), "DWORD": (0, 4294967295)}
+WATCH_TYPES = SUPPORTED_TYPES | {"TIME", "LREAL", *_WATCH_INT}
 BLOCK_PINS = {
     "R_TRIG": _EDGE, "F_TRIG": _EDGE,
     "TON": _TIMER, "TOF": _TIMER, "TP": _TIMER,
@@ -42,7 +46,7 @@ for _suffix, _kind in (("", "INT"), ("_DINT", "DINT"), ("_UDINT", "UDINT")):
 
 
 def plan_watch(members, signals):
-    """Return local type metadata and count of supported pins over budget.
+    """Reproduce the original direct-field watch layout to verify old bundles.
 
     members contains (VAR/FB, type, name) triples from generated MAIN only.
     signals is a normalized input/output mapping. Never accept C paths from
@@ -88,12 +92,19 @@ def validate_watch(sample, watch_types):
         raise ValueError("runtime watch fields do not match the build")
     for name, kind in watch_types.items():
         if (not isinstance(name, str) or not _WATCH_NAME.fullmatch(name)
-                or not isinstance(kind, str) or (kind != "TIME" and kind not in SUPPORTED_TYPES)):
+                or not isinstance(kind, str) or kind not in WATCH_TYPES):
             raise ValueError("invalid watch name or type")
         value = values[name]
         if kind == "TIME":
             # MatIEC iec_types.h uses signed 64-bit seconds plus nanoseconds.
             if type(value) not in (int, float) or not (abs(value) <= (2 ** 63) * 1000):
                 raise ValueError("invalid TIME observation in milliseconds")
+        elif kind in _WATCH_INT:
+            lo, hi = _WATCH_INT[kind]
+            if type(value) is not int or not lo <= value <= hi:
+                raise ValueError("invalid watch integer")
+        elif kind == "LREAL":
+            if value is not None and (type(value) not in (int, float) or not (abs(value) <= sys.float_info.max)):
+                raise ValueError("invalid LREAL observation")
         elif kind != "REAL" or value is not None:
             validate_value(value, kind)

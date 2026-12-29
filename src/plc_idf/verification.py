@@ -288,9 +288,10 @@ def _samples(result, frame_count, identities, signals, cycle_ms, validate_value)
 
 
 def verify_project(project, backend, *, scenarios_path=None, build_dir=None,
-                   report_path=None, timeout_s=5):
+                   report_path=None, timeout_s=5, trace=False):
     """Check all scenarios first, then build, deploy and replay real ST once each.
 
+    Set trace=True to request MAIN statement samples on a supporting local backend.
     The backend is supplied by the caller. replay() must be synchronous, bounded
     by timeout_s and responsible for terminating/reaping its own child process.
     No failed preflight starts a build or deployment. Runtime exceptions abort
@@ -377,7 +378,7 @@ def verify_project(project, backend, *, scenarios_path=None, build_dir=None,
         if source.resolve().is_relative_to(output.resolve()):
             raise VerificationError("E_BUILD_PATH", "build directory must not contain the source")
         built = backend.build(source, output, cycle_ms=manifest["task"]["cycle_ms"],
-                              signals=manifest.get("signals"))
+                              signals=manifest.get("signals"), **({"trace": True} if trace else {}))
         report["build"] = built
         if not isinstance(built, dict) or built.get("ok") is not True or built.get("status") != "verified":
             raise VerificationError("E_BUILD", "ST compilation failed; see build diagnostics")

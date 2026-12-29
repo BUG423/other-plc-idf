@@ -5,9 +5,9 @@ explicit typed scalar signals-v1. Real-time local scans and deterministic input
 replay execute generated code. No physical I/O or industrial timing is claimed.
 No Windows or PLC interfaces are imported or called.
 
-New builds also serialize read-only MAIN locals and supported standard block
-pins at scan end. The optional watch map is bound to the generated declarations.
-It neither adds writable inputs nor changes scenario assertion semantics.
+New builds serialize MAIN locals, composite leaves and supported block pins at
+scan end. Optional trace hooks capture assignments and block calls in MAIN
+and instantiated user blocks in execution order. No device actions are added.
 
 Host support: the same profile id ("open-linux") runs natively on Linux and on
 macOS. The executable is a native local program in both cases: ELF on Linux and
@@ -39,6 +39,8 @@ import time
 import uuid
 
 from plc_idf.backends.watch import plan_watch, validate_watch
+from plc_idf.backends.watch_layout import layout
+from plc_idf.backends.scan_trace import TRACE_HEADER, instrument, render_trace, sites_for, validate_trace
 from plc_idf.open_contract import validate_signals, validate_value, INTEGER_RANGES, structural_st_text
 
 MATIEC_COMMIT = "3a41303bcb4e50403417bc39c63f88981d7d961e"
@@ -292,6 +294,7 @@ static int print_real(double value) {
     if (!isfinite(value)) { printf("null"); return 0; }
     printf("%.17g", value); return 1;
 }
+@TRACE_CODE@
 static void input_init(void) {
 @INPUT_INITIALIZATION@
 }
@@ -318,6 +321,7 @@ static void emit(const char *run_id, const char *binary_hash, const char *state,
     printf("\"values\":{");
 @EMIT_VALUES@
     printf("},\"values_valid\":%s,", valid ? "true" : "false");
+@EMIT_TRACE@
 @EMIT_WATCH@
     printf("}}\n");
     fflush(stdout);
@@ -345,6 +349,7 @@ int main(int argc, char **argv) {
             uint64_t iec_ns = (uint64_t)tick * common_ticktime__;
             __CURRENT_TIME.tv_sec = (long)(iec_ns / 1000000000ULL);
             __CURRENT_TIME.tv_nsec = (long)(iec_ns % 1000000000ULL);
+            @TRACE_RESET@
             input_apply(); config_run__(tick);
             emit(argv[1], argv[2], tick + 1 == frame_count ? "completed" : "replaying", tick + 1, iec_ns, 0);
         }
@@ -366,6 +371,7 @@ int main(int argc, char **argv) {
         if (now > next && now - next > max_late) max_late = now - next;
         __CURRENT_TIME.tv_sec = (long)((now - start) / 1000000000ULL);
         __CURRENT_TIME.tv_nsec = (long)((now - start) % 1000000000ULL);
+        @TRACE_RESET@
         input_apply(); config_run__(scans);
         ++scans;
         if (now >= next_sample) {
@@ -429,16 +435,16 @@ def _check_fields(header, profile, signals):
     return plan_watch(members, contract)
 
 
-def _emit_fields(fields, *, watch=False):
+def _emit_fields(fields, *, watch=False, addresses=None):
     """Generate read-only C for names from the I/O contract or MAIN metadata."""
     emission = []
     for index, (name, kind) in enumerate(fields.items()):
-        member = "RES0__INSTANCE0." + name.upper() + ".value"
+        member = addresses[name] if addresses is not None else "RES0__INSTANCE0." + name.upper() + ".value"
         prefix = ("," if index else "") + json.dumps(name) + ":"
         emission.append(f"    printf({json.dumps(prefix)});")
         if kind == "BOOL":
             emission.append(f'    printf("%s", {member} ? "true" : "false");')
-        elif kind == "REAL":
+        elif kind in ("REAL", "LREAL"):
             # A non-finite local is displayed as unknown. Only the I/O contract
             # participates in values_valid and therefore in scenario assertions.
             check = "" if watch else "valid &= "
@@ -446,14 +452,28 @@ def _emit_fields(fields, *, watch=False):
         elif kind == "TIME":
             # Pinned MatIEC iec_types.h defines IEC_TIME as seconds/nanoseconds.
             emission.append(f'    print_real((double){member}.tv_sec * 1000.0 + {member}.tv_nsec / 1e6);')
-        elif kind in ("UINT", "UDINT"):
+        elif kind in ("UINT", "UDINT", "USINT", "BYTE", "WORD", "DWORD"):
             emission.append(f'    printf("%lu", (unsigned long){member});')
         else:
             emission.append(f'    printf("%ld", (long){member});')
     return "\n".join(emission)
 
 
-def _render_runner(profile, signals, watch_types):
+def _observation(header, source, contract, trace):
+    """Resolve paths strictly from MatIEC metadata for build and verification."""
+    watch, addresses, instances = layout(header, source, contract, trace=trace)
+    offsets = []
+    if trace:
+        types = dict(watch["watch_types"])
+        for fields in contract.values():
+            for name, kind in fields.items():
+                types[name.upper()] = kind
+                addresses[name.upper()] = "RES0__INSTANCE0." + name.upper() + ".value"
+        watch["trace_sites"], offsets = sites_for(source, types, instances)
+    return watch, addresses, offsets
+
+
+def _render_runner(profile, signals, watch_types, addresses, sites):
     contract = _signals_for(profile, signals)
     declarations, initialization, assignments, parsing = [], [], [], []
     for name, kind in contract["inputs"].items():
@@ -475,11 +495,14 @@ def _render_runner(profile, signals, watch_types):
     all_values = {**contract["inputs"], **contract["outputs"]}
     watch_prefix = '"watch_types":' + _canonical(watch_types).decode() + ',"watch":{'
     replacements = {
+        "@TRACE_CODE@": render_trace(sites, addresses) if sites else "",
+        "@TRACE_RESET@": "trace_reset();" if sites else "",
+        "@EMIT_TRACE@": "    emit_trace();" if sites else "",
         "@INPUT_DECLARATIONS@": "\n".join(declarations),
         "@INPUT_INITIALIZATION@": "\n".join(initialization),
         "@INPUT_ASSIGNMENTS@": "\n".join(assignments),
         "@INPUT_PARSING@": "\n".join(parsing), "@EMIT_VALUES@": _emit_fields(all_values),
-        "@EMIT_WATCH@": f"    fputs({json.dumps(watch_prefix)}, stdout);\n" + _emit_fields(watch_types, watch=True),
+        "@EMIT_WATCH@": f"    fputs({json.dumps(watch_prefix)}, stdout);\n" + _emit_fields(watch_types, watch=True, addresses=addresses),
         "@PROFILE@": profile,
         "@LEGACY_FIELDS@": ('    printf("\\\"counter\\\":%d,\\\"heartbeat\\\":%s,", (int)RES0__INSTANCE0.COUNTER.value, RES0__INSTANCE0.HEARTBEAT.value ? "true" : "false");' if profile == PROFILE else ""),
     }
@@ -523,6 +546,7 @@ def _validate_sample(sample, record, *, scan_count=None):
         for name, kind in expected.items():
             validate_value(values[name], kind)
     validate_watch(sample, record.get("watch_types"))
+    validate_trace(sample, record.get("trace_sites"))
     return sample
 
 
@@ -701,8 +725,17 @@ class OpenLinuxBackend:
                 "matiec_commit": MATIEC_COMMIT, "iec2c_sha256": record["iec2c_sha256"],
                 "toolchain_hash": _digest(record), "licenses": record.get("licenses", {})}
 
-    def build(self, source, build_dir, cycle_ms=20, signals=None):
-        """Compile a complete ST file into a fresh immutable-by-hash bundle."""
+    def build(self, source, build_dir, cycle_ms=20, signals=None, *, trace=False):
+        """Compile one ST path to a new local bundle under build_dir.
+
+        cycle_ms must match the task period. signals selects the scalar I/O
+        contract. trace=True instruments supported statements in MAIN and
+        instantiated user blocks. Returns status and diagnostics,
+        with a manifest path on success. Invalid metadata or unsafe trace
+        mapping raises ValueError. No release is installed or run here.
+        """
+        if type(trace) is not bool:
+            raise OpenLinuxError("trace must be boolean")
         installed = self.install()
         if not installed["ok"]:
             raise OpenLinuxError(installed["error"])
@@ -738,8 +771,14 @@ class OpenLinuxBackend:
         tick = re.search(r"common_ticktime__\s*=\s*(\d+)", config_c)
         if not tick or int(tick[1]) != cycle_ms * 1000000:
             raise OpenLinuxError("generated task period differs from requested cycle_ms")
-        watch = _check_fields(generated_names["pous.h"].read_text(), profile, normalized_signals)
-        runner_template = _render_runner(profile, normalized_signals, watch["watch_types"])
+        header = generated_names["pous.h"].read_text()
+        _check_fields(header, profile, normalized_signals)
+        contract = _signals_for(profile, normalized_signals)
+        watch, addresses, offsets = _observation(header, text, contract, trace)
+        if trace:
+            instrument(text, compiler, self.toolchain_dir / "lib", generated, offsets)
+        runner_template = _render_runner(profile, normalized_signals, watch["watch_types"],
+                                         addresses, watch.get("trace_sites"))
         runner_hash = hashlib.sha256(runner_template.encode()).hexdigest()
         cc = _cc()
         if not cc:
@@ -894,16 +933,25 @@ class OpenLinuxBackend:
                 raise OpenLinuxError("manifest signals must use their normalized mapping")
         elif "signals" in manifest:
             raise OpenLinuxError("legacy counter profile cannot contain a signal mapping")
-        _profile((path.parent / "source.st").read_text(), manifest.get("cycle_ms"), contract)
+        source_text = (path.parent / "source.st").read_text()
+        _profile(source_text, manifest.get("cycle_ms"), contract)
         runtime = _runtime_metadata(manifest)
         if runtime["sample_schema"] >= 2:
             if "generated/POUS.h" not in paths:
                 raise OpenLinuxError("typed runtime requires its generated MAIN type metadata")
-            watch = _check_fields((path.parent / "generated/POUS.h").read_text(), manifest["profile"], contract)
+            header = (path.parent / "generated/POUS.h").read_text()
+            watch = _check_fields(header, manifest["profile"], contract)
+            if "watch_layout" in runtime or "trace_sites" in runtime:
+                if "generated/POUS.c" not in paths:
+                    raise OpenLinuxError("runtime requires its generated program body")
+                traced = "trace_sites" in runtime
+                with (path.parent / "generated/POUS.c").open("rb") as body:
+                    if traced != (body.read(len(TRACE_HEADER)) == TRACE_HEADER.encode()):
+                        raise OpenLinuxError("trace metadata differs from the generated hooks")
+                watch, _, _ = _observation(header, source_text, _signals_for(manifest["profile"], contract), traced)
             # Schema 2 bundles predating watch observations omit both fields.
-            if "watch_types" in runtime or "watch_omitted" in runtime:
-                if (type(runtime.get("watch_omitted")) is not int
-                        or any(runtime.get(key) != value for key, value in watch.items())):
+            if set(watch).intersection(runtime):
+                if _canonical({key: runtime.get(key) for key in watch}) != _canonical(watch):
                     raise OpenLinuxError("runtime watch metadata differs from generated MAIN fields")
         binary = path.parent / "plc_runtime"
         if not os.access(binary, os.X_OK) or not _executable_magic_ok(binary):
@@ -1020,6 +1068,8 @@ class OpenLinuxBackend:
                       "duration_s": duration_s, "sample_interval_ms": sample_interval_ms,
                       "sample_schema": sample_schema, "profile": build["profile"], "signals": build.get("signals"),
                       "watch_types": runtime.get("watch_types"), "watch_omitted": runtime.get("watch_omitted", 0),
+                      "watch_limited": runtime.get("watch_limited", False),
+                      "trace_sites": runtime.get("trace_sites"),
                       "cycle_ms": build["cycle_ms"],
                       "manifest_path": str(Path(manifest_path).resolve()),
                       "created_at": datetime.now(timezone.utc).isoformat(),
@@ -1107,6 +1157,8 @@ class OpenLinuxBackend:
                   "source_sha256": build["source_sha256"], "binary_sha256": binary_hash,
                   "profile": build["profile"], "signals": build.get("signals"), "sample_schema": 2,
                   "watch_types": runtime.get("watch_types"), "watch_omitted": runtime.get("watch_omitted", 0),
+                  "watch_limited": runtime.get("watch_limited", False),
+                  "trace_sites": runtime.get("trace_sites"),
                   "frame_count": len(frames), "cycle_ms": build["cycle_ms"],
                   "frames_sha256": _digest(normalized_frames), "timeout_s": timeout_s,
                   "release_manifest": str(release_path), "created_at": datetime.now(timezone.utc).isoformat()}
@@ -1236,6 +1288,8 @@ class OpenLinuxBackend:
             runtime = _runtime_metadata(current_build)
             if (record.get("signals") != current_build.get("signals")
                     or record.get("watch_types") != runtime.get("watch_types")
+                    or record.get("trace_sites") != runtime.get("trace_sites")
+                    or record.get("watch_limited", False) != runtime.get("watch_limited", False)
                     or record.get("watch_omitted", 0) != runtime.get("watch_omitted", 0)):
                 raise OpenLinuxError("run observation metadata differs from its build")
         except (OpenLinuxError, OSError) as exc:
@@ -1257,6 +1311,8 @@ class OpenLinuxBackend:
                 "run_id": run_id, "process_alive": match,
                 "signals": _signals_for(record.get("profile", PROFILE), record.get("signals")),
                 "watch_types": record.get("watch_types") or {}, "watch_omitted": record.get("watch_omitted", 0),
+                "watch_limited": record.get("watch_limited", False),
+                "trace_sites": record.get("trace_sites"),
                 "program_hash": record["program_hash"], "source_sha256": record["source_sha256"],
                 "binary_sha256": record["binary_sha256"], "build_hash": record["build_hash"], "sample": sample,
                 "quality": {"program_identity": ("verified" if bundle_integrity == "verified" else "historical-sample-only") if sample and not sample_error else "unverified",
