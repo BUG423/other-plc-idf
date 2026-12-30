@@ -39,10 +39,10 @@ _OUTPUTS = {
 }
 
 
-def _read(channel, profile, sequence, deadline):
+def _read(channel, profile, sequence, deadline, *, allowed=_PROFILES):
     from tools import easy521_memory_protocol as memory
 
-    if profile not in _PROFILES or time.monotonic() >= deadline:
+    if profile not in allowed or time.monotonic() >= deadline:
         raise ValueError("invalid or expired read")
     request = memory.build_read_request(profile=profile, sequence=sequence)
     # Only selector 3/op 1 for one predeclared profile. Validate the exact
@@ -67,6 +67,7 @@ def _diagnostic(channel, sequence, deadline):
             or snapshot["p_outcome"] > 4 or snapshot["q_outcome"] > 4):
         raise ValueError("unsupported diagnostic layout")
     snapshot["state_code"] = words[3]
+    snapshot["raw_words"] = words
     return snapshot
 
 
@@ -118,7 +119,7 @@ def _values(first, context, last):
     return values
 
 
-def _observe(session, channel_type=None):
+def _observe(session, channel_type=None, *, inspect_io=None):
     from tools.bess_joint_context import decode_context, validate_source_layout
     if channel_type is None:
         from tools.easy521_macos_usb import SerialReads as channel_type
@@ -134,6 +135,7 @@ def _observe(session, channel_type=None):
         first = _diagnostic(channel, (sequence + 1) & 0xffff, deadline)
         words = _read(channel, "bess-client-io", (sequence + 2) & 0xffff, deadline)["words"]
         last = _diagnostic(channel, (sequence + 3) & 0xffff, deadline)
+        extra = inspect_io(channel, deadline, last["raw_words"], words) if inspect_io else {}
     try:
         context = decode_context(words)
     except ValueError:
@@ -142,7 +144,7 @@ def _observe(session, channel_type=None):
         context = None
     values = _values(first, context, last)
     return {
-        "run_id": session, "scan_count": last["publication"], "elapsed_ms": last["nominal_ms"],
+        **extra, "run_id": session, "scan_count": last["publication"], "elapsed_ms": last["nominal_ms"],
         "age_ms": round((time.monotonic() - started) * 1000), "source_sha256": None, "values": values,
     }
 

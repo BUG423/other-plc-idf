@@ -1,4 +1,4 @@
-"""EZ521 joint v2 offline observer. Only three fixed memory READ profiles.
+"""EZ521 joint v2 offline observer. Fixed memory READ profiles only.
 Windows CDC support requires one matching COM driver. Never controls the PLC.
 """
 import json, secrets, sys, threading, time, webbrowser
@@ -7,7 +7,50 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(ROOT))
 from target import adapter
-from tools import easy521_memory_protocol as codec
+from tools import easy521_memory_protocol as codec, easy521_protocol as cpu
+
+
+DEBUG = ("ethernet-status", "m8000", "m8001", "m8013", "cur-error-count", "bess-output-mailbox")
+
+
+def inspect_io(channel, deadline, diag, words):
+    """Collect Easy521 fixed readbacks within the shared deadline, without logging.
+
+    Returns raw images and publish() fields for joint v2. Register content
+    can persist after a disconnect. No terminal feedback is inferred.
+    """
+    from ipaddress import IPv4Address
+
+    hardware = {}
+    registers = {220: diag, 1000: words}
+    for key in DEBUG:
+        value = adapter._read(channel, key, secrets.randbits(16), deadline, allowed=DEBUG)
+        if key == "ethernet-status":
+            # Shared _Ethernet layout from easy521_set_simulator_network.decode_snapshot.
+            raw = bytes(value["bytes"])
+            hardware["Ethernet MAC"] = raw[:6].hex(":")
+            for name, offset in (("IPv4", 6), ("子网掩码", 10), ("网关", 14)):
+                hardware[name] = str(IPv4Address(raw[offset:offset+4][::-1]))
+        elif key == "bess-output-mailbox":
+            registers[200] = value["words"]
+        else:
+            hardware[key.upper() if key.startswith("m") else "_CurErrLst.Quantity"] = value
+    profile = cpu.VENDOR_GCM_STATE
+    request = cpu.build_read_request(profile=profile, sequence=secrets.randbits(16))
+    cpu.parse_read_request(request, profile=profile)
+    reply = channel._read_reply(request, maximum=14, deadline=deadline)
+    state = cpu.parse_read_response(reply, request=request, profile=profile)
+    hardware["CPU GCM"] = {1: "RUN", 0: "STOP"}.get(state["raw_value"]) if state["ok"] else None
+    # bess_native_joint_client_main.c publish(), high word first.
+    runtime = {}
+    for i, name in ((10, "tx_bytes"), (12, "rx_bytes"), (20, "nominal_ms"),
+                    (24, "submissions"), (26, "invoke_count")):
+        runtime[f"D{220+i} {name}"] = (diag[i] << 16) | diag[i+1]
+    for i, name in ((17, "raw.operation"), (18, "raw.phase"), (19, "last_dispatch_result"),
+                    (22, "control.error"), (23, "CLIENT_ENABLE")):
+        runtime[f"D{220+i} {name}"] = diag[i]
+    return {"types": {**adapter._INPUTS, **adapter._OUTPUTS}, "hardware": hardware, "registers": registers, "runtime": runtime,
+            "sample_ms": time.time_ns() // 1000000}
 
 
 class CDC:
@@ -29,14 +72,14 @@ class CDC:
 
     def _read_reply(self,request,*,maximum,deadline):
         # Validate the exact fixed selector before sending any bytes.
-        for key in adapter._PROFILES:
+        for key in (*adapter._PROFILES, *DEBUG):
             try:
                 codec.parse_read_request(request,profile=key)
                 break
             except ValueError:
                 continue
         else:
-            raise ValueError("拒绝未授权请求")
+            cpu.parse_read_request(request, profile=cpu.VENDOR_GCM_STATE)
         if time.monotonic()>=deadline or self.port.write(request)!=len(request):
             raise OSError("读取请求未完成")
         buf=bytearray()
@@ -52,10 +95,10 @@ class CDC:
         raise TimeoutError("Type-C 读取超时")
 
 
-def serve(read):
+def serve(read, page="panel.html"):
     """Serve one local shared sample, expire it on loss and never write logs."""
     token="/"+secrets.token_urlsafe(24)+"/"
-    html=Path(__file__).with_name("panel.html").read_bytes()
+    html=Path(__file__).with_name(page).read_bytes()
     latest=(0,{"status":"等待 Type-C 采样"})
     def poll():
         nonlocal latest
@@ -97,5 +140,10 @@ def serve(read):
         except KeyboardInterrupt: pass
 
 
+def observe_debug():
+    """Read a single live joint v2 snapshot. Propagate USB or layout failures."""
+    return adapter._observe("demo", CDC if sys.platform=="win32" else None, inspect_io=inspect_io)
+
+
 if __name__=="__main__":
-    serve(lambda:adapter._observe("demo",CDC if sys.platform=="win32" else None))
+    serve(observe_debug, "debug.html")

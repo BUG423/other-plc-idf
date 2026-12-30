@@ -1,5 +1,8 @@
 # Easy521 储能联合控制
 
+START.cmd 默认打开在线调试。可按名称或地址搜索、仅查看相邻采样变化、冻结画面。通过 Type-C 读取 CPU、系统位、共享网口配置、运行变量和 D200–211、D220–251、D1000–1171。寄存器为原始字，可能保留旧数据。采样约半秒一次，可能漏掉短脉冲。未映射 X/Y 和扩展端子，未导出的局部变量不可见。窗口只读，不执行强制或暂停。
+
+
 [Windows x64 离线包](EZ521-Windows.zip) · [AI 接手说明](AI_HANDOVER.md) · [PLC-IDF SDK](../../README.md)
 
 在 Windows 中下载演示包并完整解压。接好 Type-C，双击 CHECK.cmd 检查环境，双击 START.cmd 打开只读接口窗口。若下载整个仓库，先进入 projects/ez521-bess，再解压其中的 EZ521-Windows.zip。Windows 原生串口仍需真机验证。

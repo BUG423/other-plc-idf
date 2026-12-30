@@ -2,14 +2,15 @@
 import sys, json, re, http.client
 from pathlib import Path
 if len(sys.argv)>1 and sys.argv[1]=='--check':
-    from watch import adapter, CDC
+    from watch import adapter, CDC, DEBUG, cpu
     from tools.bess_joint_context import validate_source_layout
     from tools.monitor_device import decode_diagnostics
     from tools import easy521_memory_protocol as codec
     import serial
     from serial.tools.list_ports import comports
     validate_source_layout()
-    for key in adapter._PROFILES:
+    cpu.parse_read_request(cpu.build_read_request(profile=cpu.VENDOR_GCM_STATE, sequence=11), profile=cpu.VENDOR_GCM_STATE)
+    for key in (*adapter._PROFILES, *DEBUG):
         codec.parse_read_request(codec.build_read_request(profile=key,sequence=12),profile=key)
     print('Offline checks OK. Easy521 COM ports:',[p.device for p in comports() if (p.vid,p.pid)==(0x0471,0xa531)])
     raise SystemExit

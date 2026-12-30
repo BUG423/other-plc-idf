@@ -1,0 +1,84 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Easy521 · 在线调试</title>
+<style>
+*{box-sizing:border-box}body{background:#10161f;color:#dee7ef;font:14px system-ui;margin:0}
+main{max-width:1100px;margin:auto;padding:3vw}header,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+h1{font-size:24px;margin-right:auto}small,p,th{color:#9bafc4;font-weight:400}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+article,input,button,select{background:#1b2635;border:1px solid #304259;border-radius:7px;padding:12px;color:inherit}
+button{cursor:pointer}button:hover,input:focus{border-color:#59e5bb}input{flex:1;min-width:155px}
+b{display:block;font:600 18px monospace;margin-top:6px}strong,.on{color:#59e5bb}
+table{width:100%;text-align:left;border-collapse:collapse;margin-top:14px}
+td,th{border-bottom:1px solid #253346;padding:10px 6px;overflow-wrap:anywhere}
+th{position:sticky;top:0;background:#182331}td{font-family:monospace}
+.changed{background:#263932;color:#aff5c6}.warn{color:#ffca74}
+</style>
+<main><small>PLC-IDF　 /　 EASY521　 /　 USB 只读</small>
+<header><h1>在线调试</h1><strong id="status">等待采样</strong><button id="pause">冻结画面</button></header>
+<section id="cards"></section>
+<p>网口配置不代表物理链路。X 输入、Y 输出及扩展端子未映射。寄存器可能保留旧值，采样跨扫描周期。</p>
+<nav><input id="search" placeholder="搜索变量或地址，例如 M8013、D240">
+<select id="group"><option>全部</option><option>硬件与系统</option><option>运行变量</option><option>程序接口</option><option>寄存器</option></select>
+<label><input style="min-width:0" type="checkbox" id="diff"> 仅变化</label><span id="count"></span></nav>
+<table><thead><tr><th>类别</th><th>变量 / 地址</th><th>类型</th><th>当前值</th><th>上一采样</th></tr></thead><tbody></tbody></table>
+<p>— 表示未取得有效值。WORD 同时显示十进制与十六进制。冻结只影响此页面。</p></main>
+<script>
+const $=id=>document.getElementById(id), body=document.querySelector('tbody')
+let frozen=false, sample=null, prev=new Map(), rows=[]
+function show(v,t){
+ if(v==null)return '—'
+ if(typeof v==='boolean')return v?'● ON':'○ OFF'
+ return t==='WORD'?v+' / 0x'+v.toString(16).padStart(4,'0').toUpperCase():String(v)
+}
+function draw(){
+ const q=$('search').value.trim().toLowerCase(), fragment=document.createDocumentFragment()
+ for(const [g,k,t,v] of rows){
+  const old=prev.get(k), changed=prev.has(k)&&v!==old
+  if(($('group').selectedIndex&&$('group').value!==g)||!k.toLowerCase().includes(q)||($('diff').checked&&!changed))continue
+  const tr=document.createElement('tr')
+  if(changed)tr.className='changed'
+  for(const text of [g,k,t,show(v,t),show(old,t)])tr.insertCell().textContent=text
+  if(v===true)tr.cells[3].className='on'
+  fragment.append(tr)
+ }
+ $('count').textContent=fragment.childElementCount+' / '+rows.length
+ body.replaceChildren(fragment)
+}
+function update(s){
+ if(s.sample_ms&&sample?.sample_ms===s.sample_ms)return
+ prev=new Map(s.hardware&&sample&&s.scan_count>=sample.scan_count?rows.map(([,k,,v])=>[k,v]):[])
+ rows=[]; sample=s.hardware?s:null
+ $('cards').replaceChildren()
+ $('status').className=sample?'':'warn'
+ $('status').textContent=sample?'实时 · '+new Date(s.sample_ms).toLocaleTimeString()+' · 读取 '+s.age_ms+' ms':s.status
+ if(sample){
+  for(const [k,v] of Object.entries({'CPU':s.hardware['CPU GCM'],'IPv4':s.hardware.IPv4,'TCP 会话':s.values.TCP_CONNECTED,'系统错误数':s.hardware['_CurErrLst.Quantity'],'发布序号':s.scan_count})){
+   const card=document.createElement('article'),n=document.createElement('b')
+   n.textContent=show(v);card.append(k,n);$('cards').append(card)
+  }
+  for(const [g,obj] of [['硬件与系统',s.hardware],['运行变量',s.runtime],['程序接口',s.values]])
+   for(const [k,v] of Object.entries(obj))rows.push([g,k,s.types[k]??(typeof v==='boolean'?'BOOL':typeof v==='string'?'文本':'数值'),v])
+  for(const [base,words] of Object.entries(s.registers))words.forEach((v,i)=>rows.push(['寄存器','D'+(+base+i),'WORD',v]))
+ }
+ draw()
+}
+for(const id of ['search','group','diff'])$(id).oninput=draw
+$('pause').onclick=()=>{
+ frozen=!frozen
+ $('pause').textContent=frozen?'恢复刷新':'冻结画面'
+ if(frozen){$('status').className='warn';$('status').textContent='已冻结 · '+new Date(sample.sample_ms).toLocaleTimeString()}
+ else update({status:'重新采样中'})
+}
+async function poll(){
+ try{
+  const response=await fetch('sample',{cache:'no-store',signal:AbortSignal.timeout(1800)})
+  const s=await response.json()
+  if(!frozen)update(s)
+ }catch{if(!frozen)update({status:'连接中断 · 正在重试'})}
+ $('pause').disabled=!sample
+ setTimeout(poll,500)
+}
+$('pause').disabled=true
+poll()
+</script></html>
