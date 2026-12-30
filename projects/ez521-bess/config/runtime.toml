@@ -1,0 +1,26 @@
+# Private field connection and fixed register map. Not public SDK defaults.
+[sdk]
+environment = "PLC_IDF_PATH"
+# Uses the repository root or PLC_IDF_PATH.
+
+[transport]
+interface = "NET2"
+protocol = "modbus-tcp"
+server = "192.168.5.13"
+port = 502
+unit = 1
+read_address = 0
+read_count = 28
+write_p_address = 28
+write_q_address = 32
+encoding = "big-endian-binary64"
+
+[monitor]
+transport = "USB"
+device_mac = "70ca4d96c9f4"
+data_file = "data/plc_70ca4d96c9f4.csv"
+timezone = "Asia/Shanghai"
+fields = ["timestamp_beijing", "voltage", "loading", "active_power", "reactive_power", "p_cmd", "q_cmd"]
+
+[control]
+strategy = "joint-pq"

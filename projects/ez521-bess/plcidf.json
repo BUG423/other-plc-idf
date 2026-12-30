@@ -1,0 +1,23 @@
+{
+  "schema_version": 3,
+  "name": "ez521_bess",
+  "source": "application/variants/open_linux/bess_joint_pq/main.st",
+  "task": {
+    "cycle_ms": 5
+  },
+  "target": {
+    "id": "easy521",
+    "adapter": "target/adapter.py",
+    "operations": [
+      "build",
+      "flash",
+      "monitor",
+      "run",
+      "stop",
+      "doctor"
+    ]
+  },
+  "build": {
+    "directory": "build"
+  }
+}

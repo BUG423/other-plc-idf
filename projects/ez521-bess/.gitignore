@@ -1,0 +1,12 @@
+# Only reviewed source and demo artifacts belong in the public project.
+build/
+data/
+.cache/
+.migration_inputs/
+__pycache__/
+*.pyc
+
+target/recovery/
+evidence/
+migration-inventory.json
+.DS_Store

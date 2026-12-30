@@ -81,7 +81,7 @@ plc-idf/                         公共 SDK checkout
 ├── src/plc_idf/
 ├── examples/
 ├── tools/
-└── projects/                    本地私有工程区，整体 Git ignore
+└── projects/                    应用工程区，公开 ez521-bess，其他默认忽略
     └── application/             一个应用的唯一根目录
         ├── plcidf.json          唯一项目清单
         ├── application/main.st  控制程序
@@ -93,7 +93,7 @@ plc-idf/                         公共 SDK checkout
         └── data/device.csv      本设备唯一运行数据文件
 ```
 
-本地现场项目收纳于 SDK 根目录的 `projects/`，由 `.gitignore` 整体排除，也不打入公共发行包。它仍是通过项目清单引用 SDK 的独立应用，不混入 SDK 源码；仓库外项目同样兼容。
+本地现场项目收纳于 SDK 根目录的 `projects/`，仅 [EZ521 BESS](../projects/ez521-bess/README.md) 随仓库公开，其他默认忽略，也不打入公共发行包。它仍是通过项目清单引用 SDK 的独立应用，不混入 SDK 源码；仓库外项目同样兼容。
 
 目录名可以随应用调整，所有清单路径必须留在应用根目录内。构建目录不能包含源码或适配器。现场数据文件只记录北京时间时间戳、实际输入和输出；目标状态诊断通过监控响应提供，不扩展设备数据文件。多个设备各自保留一个文件。
 

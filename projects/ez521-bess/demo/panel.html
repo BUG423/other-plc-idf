@@ -1,0 +1,44 @@
+<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>储能联合控制 · Easy521</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1622;color:#edf6fa;font:16px system-ui,"Microsoft YaHei",sans-serif}main{max-width:1480px;margin:auto;padding:3vw}header,.row,.rail{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}h1{font-size:clamp(22px,2.3vw,34px);margin:6px 0}small,footer,p{color:#9fb6c9;font-size:14px;line-height:1.7}header{border-bottom:1px solid #2c4154;padding-bottom:20px}.rail{padding:22px 0;font-size:16px}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}section,details{background:#122435;border:1px solid #294153;border-radius:14px;padding:20px}h2{font-size:18px;color:#76d9e9;margin:0 0 16px}.row{border-top:1px solid #283c4c;padding:15px 0;color:#b9cdde}.row:last-child{padding-bottom:0}b{font:600 21px ui-monospace,Consolas,monospace;color:#f3f8fb}.good{color:#5ae2b8}.warn{color:#ffc873}.muted{color:#8ea3b4}details{margin:18px 0}summary{cursor:pointer}table{width:100%;text-align:left;font:15px monospace}td{padding:7px;border-bottom:1px solid #294153}#usb{max-width:48%;overflow-wrap:anywhere}footer{margin-top:18px}canvas{width:100%;height:110px}article{margin-top:16px;background:#122435;border-radius:12px;padding:16px} @media(max-width:850px){.grid{grid-template-columns:1fr}#usb{max-width:100%}td{word-break:break-all}}
+</style>
+<main><header><div><small>PLC-IDF　 /　 EASY521　 /　 JOINT-PQ</small><h1>储能联合控制　接口监视</h1></div><div id="usb">正在连接</div></header>
+<div class="rail"><span id="net"></span><span id="state"></span><span id="scan"></span><span id="cycles"></span></div>
+<div class="grid" id="grid"></div>
+<article><div class="row" style="border:none;padding:0"><span>计算指令趋势 · 最近 120 次采样</span><span style="color:#5ae2b8">P 有功　<span style="color:#72bafa">Q 无功</span></span></div><canvas width="1100" height="130"></canvas><small>范围 −0.8 ～ 0.8 p.u.　空白表示没有有效计算帧</small></article>
+<footer>只读观察 · 约 500 ms 采样　｜　通信确认与计算值分开采集，不能证明对应指令已实际执行。SOC 和储能出力来自模型估算。<br>未校验运行镜像与源码对应关系。未知值显示为 —，不按零处理。</footer>
+<details><summary>全部接口与诊断字段</summary><table></table></details></main>
+<script>
+const $=x=>document.getElementById(x),states=['未绑定','已停止','开始连接','尝试连接','请求测量','接收测量','等待计算','发送 P','等待 P 确认','发送 Q','等待 Q 确认','等待下周期','等待重连','故障等待','写入未知','部分写入'],acks=['未发送','传输中','已确认','已拒绝','未知'];
+const groups=[
+['01　电网输入',['节点电压','LAST_VOLTAGE_PU'],['线路负载率','LAST_LOADING_PU','%'],['线路有功','LAST_LINE_P_PU'],['线路无功','LAST_LINE_Q_PU']],
+['02　储能与计算',['估算 SOC','SOC_RATIO','%'],['估算有功','FEEDBACK_P_PU'],['估算无功','FEEDBACK_Q_PU'],['决策步长','DECISION_DT_S','ms']],
+['03　控制输出',['计算有功 P','CALCULATED_P_PU'],['计算无功 Q','CALCULATED_Q_PU'],['P 通信结果','P_OUTCOME','ack'],['Q 通信结果','Q_OUTCOME','ack']]];
+$('grid').innerHTML=groups.map(([title,...rows])=>'<section><h2>'+title+'</h2>'+rows.map(([n,k])=>'<div class="row">'+n+'<b id="'+k+'">—</b></div>').join('')+'</section>').join('');
+const ctx=document.querySelector('canvas').getContext('2d'),hist=[];
+let last=0,stuck=0;
+function draw(d){
+ let v=d.values||{},now=Date.now();
+ if(d.scan_count!==last){if(d.scan_count<last)hist.length=0;last=d.scan_count;stuck=now}
+ if(last&&now-stuck>2200){v={};d={status:'扫描未推进 · 请核查 PLC'}}
+ $('usb').textContent=d.status||'●  Type-C 只读采样　'+new Date().toLocaleTimeString();
+ $('usb').className=d.status?'warn':'good';
+ $('net').textContent='NET2　'+(v.TCP_CONNECTED==null?'未知':v.TCP_CONNECTED?'已连接':'未连接');
+ $('net').className=v.TCP_CONNECTED?'good':'warn';
+ $('state').textContent=states[v.MB_STATE]||'等待采样';
+ $('scan').textContent='扫描　'+(d.scan_count??'—');
+ $('cycles').textContent='完成周期　'+(v.COMPLETED_CYCLES??'—');
+ for(const [, ...rows] of groups)for(const [,k,u] of rows){
+ const x=v[k];$(k).textContent=x==null?'—':u==='ack'?acks[x]:u==='%'?(100*x).toFixed(2)+' %':u==='ms'?Math.round(x*1000)+' ms':x.toFixed(4)+' pu';
+ $(k).className=x==null?'muted':u==='ack'?(x===2?'good':'warn'):'';
+ }
+ const t=document.querySelector('table');t.replaceChildren();
+ for(const [k,x] of Object.entries(v)){let r=t.insertRow();r.insertCell().textContent=k;r.insertCell().textContent=x??'—'}
+ hist.push([v.CALCULATED_P_PU,v.CALCULATED_Q_PU]);if(hist.length>120)hist.shift();
+ ctx.clearRect(0,0,1100,130);ctx.fillStyle='#354b60';ctx.fillRect(0,65,1100,1);
+ for(let j=0;j<2;j++){ctx.beginPath();ctx.lineWidth=3;ctx.strokeStyle=j?'#72bafa':'#5ae2b8';let pen=false;hist.forEach((a,i)=>{if(a[j]==null){pen=false;return}ctx[pen?'lineTo':'moveTo']((120-hist.length+i)*9.2,65-a[j]*77);pen=true});ctx.stroke()}
+}
+async function poll(){try{let r=await fetch('sample',{cache:'no-store',signal:AbortSignal.timeout(1400)});draw(await r.json())}catch{draw({status:'采样服务中断'})}setTimeout(poll,500)}
+draw({status:'等待采样'});poll()
+</script></html>

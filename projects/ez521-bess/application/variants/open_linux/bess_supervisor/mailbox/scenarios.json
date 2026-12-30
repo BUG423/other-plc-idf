@@ -1,0 +1,378 @@
+{
+  "schema": "plcidf.scenarios.v1",
+  "scenarios": [
+    {
+      "name": "startup_waits_for_committed_frame",
+      "steps": [
+        {
+          "scans": 3,
+          "inputs": {},
+          "expect": {
+            "OUTPUT_FLAGS": 0,
+            "CONSUMED_SEQ": 0,
+            "AGE_SCANS": 32767,
+            "PCMD": 0.0,
+            "QCMD": 0.0
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 1,
+            "INPUT_SEQ_END": 1,
+            "INPUT_FLAGS": 5,
+            "TIMEOUT_SCANS": 20,
+            "VPU": 0.94,
+            "PLINE": 0.5,
+            "QLINE": 0.2,
+            "LOADING": 0.5,
+            "SOC": 0.6,
+            "PESS": 0.0,
+            "QESS": 0.0
+          },
+          "expect": {
+            "CONSUMED_SEQ": 1,
+            "OUTPUT_FLAGS": 0,
+            "AGE_SCANS": 0
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {},
+          "expect": {
+            "OUTPUT_FLAGS": 3,
+            "MODE": 1,
+            "QCMD": {
+              "approx": 0.3,
+              "abs_tol": 2e-06
+            },
+            "AGE_SCANS": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "staging_and_duplicate_sequence_hold_snapshot",
+      "steps": [
+        {
+          "scans": 2,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 1,
+            "INPUT_SEQ_END": 1,
+            "INPUT_FLAGS": 5,
+            "TIMEOUT_SCANS": 20,
+            "VPU": 0.94,
+            "PLINE": 0.5,
+            "QLINE": 0.2,
+            "LOADING": 0.5,
+            "SOC": 0.6,
+            "PESS": 0.0,
+            "QESS": 0.0
+          },
+          "expect": {
+            "OUTPUT_FLAGS": 3,
+            "QCMD": {
+              "approx": 0.3,
+              "abs_tol": 2e-06
+            }
+          }
+        },
+        {
+          "scans": 2,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 2,
+            "VPU": 1.0
+          },
+          "expect": {
+            "CONSUMED_SEQ": 1,
+            "QCMD": {
+              "approx": 0.3,
+              "abs_tol": 2e-06
+            }
+          }
+        },
+        {
+          "scans": 2,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 1,
+            "VPU": 0.8
+          },
+          "expect": {
+            "CONSUMED_SEQ": 1,
+            "QCMD": {
+              "approx": 0.3,
+              "abs_tol": 2e-06
+            }
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 2,
+            "INPUT_SEQ_END": 2,
+            "VPU": 1.0
+          },
+          "expect": {
+            "CONSUMED_SEQ": 2,
+            "AGE_SCANS": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "timeout_exactly_at_100ms_and_recovery",
+      "steps": [
+        {
+          "scans": 2,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 1,
+            "INPUT_SEQ_END": 1,
+            "INPUT_FLAGS": 5,
+            "TIMEOUT_SCANS": 20,
+            "VPU": 0.94,
+            "PLINE": 0.5,
+            "QLINE": 0.2,
+            "LOADING": 0.5,
+            "SOC": 0.6,
+            "PESS": 0.0,
+            "QESS": 0.0
+          },
+          "expect": {
+            "OUTPUT_FLAGS": 3,
+            "AGE_SCANS": 1
+          }
+        },
+        {
+          "scans": 18,
+          "inputs": {},
+          "expect": {
+            "OUTPUT_FLAGS": 3,
+            "AGE_SCANS": 19
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {},
+          "expect": {
+            "OUTPUT_FLAGS": 1,
+            "AGE_SCANS": 20,
+            "QCMD": 0.0,
+            "PCMD": 0.0
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 2,
+            "INPUT_SEQ_END": 2
+          },
+          "expect": {
+            "OUTPUT_FLAGS": 0,
+            "CONSUMED_SEQ": 2
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {},
+          "expect": {
+            "OUTPUT_FLAGS": 3,
+            "QCMD": {
+              "approx": 0.3,
+              "abs_tol": 2e-06
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "range_rejection_is_consumed_and_reinitializes",
+      "steps": [
+        {
+          "scans": 2,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 1,
+            "INPUT_SEQ_END": 1,
+            "INPUT_FLAGS": 5,
+            "TIMEOUT_SCANS": 20,
+            "VPU": 0.94,
+            "PLINE": 0.5,
+            "QLINE": 0.2,
+            "LOADING": 0.5,
+            "SOC": 0.6,
+            "PESS": 0.0,
+            "QESS": 0.0
+          },
+          "expect": {
+            "OUTPUT_FLAGS": 3
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 2,
+            "INPUT_SEQ_END": 2,
+            "SOC": 1.1
+          },
+          "expect": {
+            "CONSUMED_SEQ": 2,
+            "OUTPUT_FLAGS": 1,
+            "QCMD": 0.0
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 3,
+            "INPUT_SEQ_END": 3,
+            "SOC": 0.6
+          },
+          "expect": {
+            "CONSUMED_SEQ": 3,
+            "OUTPUT_FLAGS": 0
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {},
+          "expect": {
+            "OUTPUT_FLAGS": 3,
+            "QCMD": {
+              "approx": 0.3,
+              "abs_tol": 2e-06
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "reset_is_one_scan_pulse_on_new_commit",
+      "steps": [
+        {
+          "scans": 2,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 1,
+            "INPUT_SEQ_END": 1,
+            "INPUT_FLAGS": 5,
+            "TIMEOUT_SCANS": 20,
+            "VPU": 0.94,
+            "PLINE": 0.5,
+            "QLINE": 0.2,
+            "LOADING": 0.5,
+            "SOC": 0.6,
+            "PESS": 0.0,
+            "QESS": 0.0
+          },
+          "expect": {
+            "OUTPUT_FLAGS": 3
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 2,
+            "INPUT_SEQ_END": 2,
+            "INPUT_FLAGS": 7
+          },
+          "expect": {
+            "OUTPUT_FLAGS": 0,
+            "QCMD": 0.0
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {},
+          "expect": {
+            "OUTPUT_FLAGS": 3,
+            "QCMD": {
+              "approx": 0.3,
+              "abs_tol": 2e-06
+            }
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 3,
+            "INPUT_SEQ_END": 3,
+            "INPUT_FLAGS": 4
+          },
+          "expect": {
+            "OUTPUT_FLAGS": 1,
+            "QCMD": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "name": "reverse_power_remains_negative",
+      "steps": [
+        {
+          "scans": 2,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 1,
+            "INPUT_SEQ_END": 1,
+            "INPUT_FLAGS": 5,
+            "TIMEOUT_SCANS": 20,
+            "VPU": 1.0,
+            "PLINE": -1.2,
+            "QLINE": 0.2,
+            "LOADING": 1.1,
+            "SOC": 0.6,
+            "PESS": 0.0,
+            "QESS": 0.0
+          },
+          "expect": {
+            "OUTPUT_FLAGS": 3,
+            "MODE": 3,
+            "PCMD": {
+              "approx": -0.16855232923821895,
+              "abs_tol": 2e-06
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "configurable_timeout_boundary",
+      "steps": [
+        {
+          "scans": 2,
+          "inputs": {
+            "INPUT_SEQ_BEGIN": 1,
+            "INPUT_SEQ_END": 1,
+            "INPUT_FLAGS": 5,
+            "TIMEOUT_SCANS": 4,
+            "VPU": 0.94,
+            "PLINE": 0.5,
+            "QLINE": 0.2,
+            "LOADING": 0.5,
+            "SOC": 0.6,
+            "PESS": 0.0,
+            "QESS": 0.0
+          },
+          "expect": {
+            "OUTPUT_FLAGS": 3,
+            "AGE_SCANS": 1
+          }
+        },
+        {
+          "scans": 2,
+          "inputs": {},
+          "expect": {
+            "OUTPUT_FLAGS": 3,
+            "AGE_SCANS": 3
+          }
+        },
+        {
+          "scans": 1,
+          "inputs": {},
+          "expect": {
+            "OUTPUT_FLAGS": 1,
+            "AGE_SCANS": 4,
+            "QCMD": 0.0
+          }
+        }
+      ]
+    }
+  ]
+}

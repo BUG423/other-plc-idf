@@ -35,7 +35,8 @@ $RECYCLE.BIN/
 .mimocode/
 
 # ===== Public SDK boundary: local applications and device records stay untracked =====
-/projects/
+/projects/*
+!/projects/ez521-bess/
 /data/
 /evidence/
 /wsl-probe/

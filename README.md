@@ -10,6 +10,12 @@ PLC-IDF 参考 ESP-IDF 的开发流程，用 ST 编写控制程序，用一套�
 
 ---
 
+## 🔌 Easy521 储能演示
+
+**[下载 Windows x64 离线包](https://github.com/BUG423/other-plc-idf/raw/main/projects/ez521-bess/EZ521-Windows.zip)** · [现场工程与控制策略](projects/ez521-bess/README.md) · [AI 交接](projects/ez521-bess/AI_HANDOVER.md)
+
+完整解压，接好 Type-C，双击 `START.cmd` 打开只读看板。Windows 串口需现场验证。PLC 自主运行，接通仿真机后可能主动写入 P/Q。演示无需重新下装。
+
 ## 🧭 从代码到运行状态
 
 ![PLC-IDF 电机场景第 4 扫，左侧对照接口变化，中间显示 ST，右侧显示定时器与梯形图通路](docs/assets/dev-monitor.png)
@@ -108,7 +114,7 @@ python tools/check_distribution.py --toolchain-dir "$HOME/.cache/plcidf/matiec"
 | --- | --- |
 | [src/plc_idf](src/plc_idf) | CLI、项目契约、[工作流](src/plc_idf/workflow)、后端及监控窗口 |
 | [examples/open_linux](examples/open_linux) | 不含设备数据的通用示例 |
-| `projects/<项目名>/` | 一个应用一个根目录，由 Git 忽略，也支持仓库外的独立工程 |
+| `projects/<项目名>/` | 一个应用一个根目录，除 ez521-bess 外默认由 Git 忽略，也支持仓库外的独立工程 |
 | [tools](tools) · [测试](src/plc_idf/tests) | 工具链引导、打包检查、浏览器与编译回归 |
 | [文档目录](docs/README.md) | [架构](docs/architecture.md) · [实时监视](docs/usage/WATCH.md) · [执行轨迹](docs/usage/TRACE.md) · [读写参数和递归](docs/usage/PLCOPEN_INOUT.md) · [跨网络跳转](docs/usage/JUMPS.md) |
 

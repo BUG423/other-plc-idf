@@ -1,0 +1,7 @@
+{
+  "linux_device": "auto",
+  "timeout_ms": 1000,
+  "session_timeout_s": 30,
+  "run_after": true,
+  "build_receipt": "build/latest-joint.json"
+}
