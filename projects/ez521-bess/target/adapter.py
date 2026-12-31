@@ -130,12 +130,13 @@ def _observe(session, channel_type=None, *, inspect_io=None):
         deadline = started + 4.0  # Shared by all four fixed reads after USB discovery.
         sequence = secrets.randbits(16)
         header = _read(channel, "bess-client-store-header", sequence, deadline)
-        if (header["magic_u32"], header["version_u32"]) != _JOINT_HEADER:
+        if (header["magic_u32"], header["version_u32"]) != _JOINT_HEADER and not (
+                inspect_io and header["magic_u32"] == _JOINT_HEADER[0] and header["version_u32"] == 3):
             raise ValueError("unknown application layout")
         first = _diagnostic(channel, (sequence + 1) & 0xffff, deadline)
         words = _read(channel, "bess-client-io", (sequence + 2) & 0xffff, deadline)["words"]
         last = _diagnostic(channel, (sequence + 3) & 0xffff, deadline)
-        extra = inspect_io(channel, deadline, last["raw_words"], words) if inspect_io else {}
+        extra = inspect_io(channel, deadline, last["raw_words"], words, header["version_u32"]) if inspect_io else {}
     try:
         context = decode_context(words)
     except ValueError:

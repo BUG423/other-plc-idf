@@ -98,6 +98,14 @@ int main(int argc,char**argv) {
     assert(pubword(context,2)==1 && pubword(context,3)==0 && pubword(context,4)==0);
     assert(pubword(context,5)==(7u|(PLCIDF_CLIENT_SLX_BESS_MODEL?16u:0u)));
     assert(pubu32(context,6)==s.control.monitor.last_generation);
+#ifdef PLCIDF_TRACE_V3
+    uint32_t trace[416];
+    memcpy(trace,(const void *)(PLCIDF_CLIENT_STORE+2200),sizeof(trace));
+    assert(trace[0]==s.control.monitor.last_generation && trace[415]==trace[0]);
+    float captured;
+    memcpy(&captured,&trace[5],4);
+    assert(captured==s.control.monitor.used_values[0]);
+#endif
     assert(context_real(8)==.2f && context_real(24)==0 && context_real(26)==0);
     for(unsigned i=0;i<7;i++)assert(context_real(10+2*i)==s.control.monitor.used_values[i]);
     assert(context_real(28)==s.control.monitor.optimizer_p && context_real(30)==s.control.monitor.optimizer_q);
@@ -137,9 +145,9 @@ def actual_joint_main(tmp_path_factory):
     source=path/'combined.st';source.write_bytes((ROOT/'application/variants/open_linux/bess_joint_pq/safety.st').read_bytes()+b'\n'+(ROOT/'application/variants/open_linux/bess_joint_pq/main.st').read_bytes())
     p=subprocess.run([str(matiec/'bin/iec2c'),'-I',str(matiec/'lib'),'-T',str(generated),str(source)],text=True,capture_output=True,timeout=30);assert p.returncode==0,p.stderr
     h=path/'harness.c';h.write_text(HARNESS);bins={}
-    for mode in ('single','continuous','target-one','model'):
+    for mode in ('single','continuous','target-one','model','trace'):
         binary=path/mode
-        args=[cc,'-std=c11','-O2','-fno-math-errno','-fsanitize=undefined','-fno-sanitize-recover=all',
+        args=[cc,*(['-DPLCIDF_TRACE_V3=1'] if mode=='trace' else []),'-std=c11','-O2','-fno-math-errno','-fsanitize=undefined','-fno-sanitize-recover=all',
             '-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-DPLCIDF_CLIENT_ENABLE=1',
             f'-DPLCIDF_CLIENT_MAX_CYCLES={2 if mode=="single" else 0}',
             f'-DPLCIDF_CLIENT_TARGET_DISPATCH_RETURN={1 if mode=="target-one" else 0}',
@@ -152,7 +160,7 @@ def actual_joint_main(tmp_path_factory):
     return bins
 
 @pytest.mark.parametrize('mode,scenario',[
-    ('single',0),('single',1),('continuous',1),('target-one',1),('continuous',2),
+    ('trace',1),('single',0),('single',1),('continuous',1),('target-one',1),('continuous',2),
     ('continuous',3),('continuous',4),('continuous',5),('continuous',6),
     ('continuous',7),('continuous',8),('model',9)])
 def test_complete_real_joint_main(actual_joint_main,mode,scenario):

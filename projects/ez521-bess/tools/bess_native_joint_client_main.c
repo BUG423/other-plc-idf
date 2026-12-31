@@ -30,7 +30,11 @@
 #include "bess_native_joint_control_adapter.h"
 #include "bess_native_joint_bench_provision.h"
 #include "bess_native_bess_model.h"
+#ifdef PLCIDF_TRACE_V3
+#define PLCIDF_CLIENT_STATE_VERSION 3u
+#else
 #define PLCIDF_CLIENT_STATE_VERSION 2u
+#endif
 _Static_assert(PLCIDF_JOINT_INITIAL_ZERO_PROVISIONED==1,"explicit isolated bench provision required");
 #ifdef PLCIDF_BUILD_BINDINGS_HEADER
 #include "easy521_raw_tcp_bindings.h"
@@ -98,6 +102,9 @@ struct client_state {
     uint32_t restart_wait_scans;
     uint8_t startup_zero_acked;
 };
+#ifdef PLCIDF_TRACE_V3
+_Static_assert(sizeof(struct client_state)<=2200,"debug image overlaps client state");
+#endif
 _Static_assert(sizeof(struct client_state)<=4000,"private state escapes D2000..3999");
 _Static_assert(PLCIDF_CLIENT_ENABLE==0 || PLCIDF_CLIENT_ENABLE==1,"explicit enable is boolean");
 
@@ -290,6 +297,10 @@ void MAIN(void) {
     }
     if (first_scan || restart_session || s.magic!=UINT32_C(0x424a4c50) || s.version!=PLCIDF_CLIENT_STATE_VERSION) {
         zero_local(&s,sizeof(s));
+#ifdef PLCIDF_TRACE_V3
+        /* Invalidate both sequence guards before a new session. */
+        for(unsigned i=0;i<4;i++) PLCIDF_CLIENT_STORE[2200+i]=PLCIDF_CLIENT_STORE[3860+i]=0;
+#endif
         for (unsigned i=0;i<2u*(1172u-1000u);i++) PLCIDF_CLIENT_IO[i]=0;
         const uint32_t ids[4]={0x62010001u,0x62010002u,0x62010003u,0x62010004u};
         const struct bess_mb_config config={20,1000,100,500,

@@ -187,6 +187,8 @@ def build(*, source, project_dir, baseline_bundle, symbol_metadata, bindings_rep
                   '-Werror=implicit-function-declaration', '-Werror=incompatible-pointer-types',
                   '-I', matiec / 'lib/C', '-I', generated, '-I', frozen, '-include', config]
         objects = []
+        if 'joint_trace.h' in H_FILES:
+            target.append('-DPLCIDF_TRACE_V3=1')
         for name in C_FILES:
             obj = output / (Path(name).stem + '.o')
             run([*target, '-c', frozen / name, '-o', obj]); objects.append(obj)

@@ -4,6 +4,9 @@
  */
 #include "bess_native_joint_control_adapter.h"
 #include "POUS.c"
+#ifdef PLCIDF_TRACE_V3
+#include "joint_trace.h"
+#endif
 _Static_assert(sizeof(IEC_REAL)==4 && sizeof(IEC_DINT)==4 && sizeof(IEC_INT)==2,
                "joint bench requires generated REAL32 scalar ABI");
 
@@ -118,6 +121,9 @@ int bess_joint_control_scan(struct bess_joint_control_adapter *a,struct bess_mb_
     q->RLOADING.value=values[3];q->RSOC.value=values[4];q->RPESS.value=values[5];q->RQESS.value=values[6];
     q->RPREVP.value=a->previous_p;q->RPREVQ.value=a->previous_q;q->RDTS.value=dt;
     FB_BESS_JOINT_PQ_body__(q);
+#ifdef PLCIDF_TRACE_V3
+    capture_FB_BESS_JOINT_PQ(q, (uint32_t)generation);
+#endif
     int16_t solver_status=q->ISTATUS.value;
     uint8_t solver_valid=q->XVALID.value;
     float solver_p=q->RPCMD.value,solver_q=q->RQCMD.value;
@@ -134,6 +140,9 @@ int bess_joint_control_scan(struct bess_joint_control_adapter *a,struct bess_mb_
     s->RSOC.value=values[4];s->RLASTACKP.value=a->previous_p;s->RLASTACKQ.value=a->previous_q;
     s->XSOLVERVALID.value=solver_valid;s->RCANDIDATEP.value=solver_p;s->RCANDIDATEQ.value=solver_q;
     FB_BESS_JOINT_SAFETY_body__(s);
+#ifdef PLCIDF_TRACE_V3
+    capture_FB_BESS_JOINT_SAFETY(s, (uint32_t)generation);
+#endif
     a->monitor.solver_status=solver_status;a->monitor.safety_status=s->ISTATUS.value;
     a->monitor.feedback_estimated=1;
     if(!s->XVALID.value) {latch(a,c,BESS_CONTROL_CONFIG,engine_now);return 1;}

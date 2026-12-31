@@ -39,7 +39,7 @@ def legacy_builder():
     return module
 
 
-def build(*, source, safety_source, output_dir, bench_initial_zero_provisioned=False, **options):
+def build(*, source, safety_source, output_dir, bench_initial_zero_provisioned=False, trace_st=False, **options):
     """Build one fresh candidate, explicitly requiring zero-state bench provision.
 
     source/safety_source identify original checked ST; output_dir must be new.
@@ -50,15 +50,25 @@ def build(*, source, safety_source, output_dir, bench_initial_zero_provisioned=F
     if bench_initial_zero_provisioned is not True:
         raise ValueError('explicit zero-initialization profile required')
     compiler=legacy_builder()
+    if trace_st:
+        from demo.points import snapshot_header
+        if (ROOT/'tools/joint_trace.h').read_text() != snapshot_header():
+            raise ValueError('trace field layout changed')
+        compiler.H_FILES += ('joint_trace.h',)
     control,safety,output=map(lambda p:Path(p).absolute(),(source,safety_source,output_dir))
     if output.exists() or not output.parent.is_dir():
         raise ValueError('joint output must be fresh under existing parent')
     control_raw=compiler.native._read(control);safety_raw=compiler.native._read(safety)
+    if trace_st:
+        from demo.points import SOURCE
+        if control_raw != (SOURCE/'main.st').read_bytes() or safety_raw != (SOURCE/'safety.st').read_bytes():
+            raise ValueError('trace v3 only supports the current joint FB pair')
     combined_raw=safety_raw+b'\n'+control_raw
     combined=output.parent/(output.name+'-combined-source.st')
     with combined.open('xb') as stream:stream.write(combined_raw)
     combined.chmod(0o444)
     report=compiler.build(source=combined,output_dir=output,**options)
+    report['trace_st']=trace_st
     report['bench_initial_zero_provisioned']=True
     report['provenance_scope']=PROVENANCE_SCOPE
     report['joint_source_composition']={'parts':['joint-safety-st','joint-controller-st'],
@@ -79,6 +89,7 @@ def main(argv=None):
                  'bindings-report','output-dir','matiec-root'):
         p.add_argument('--'+name,required=True)
     p.add_argument('--bench-initial-zero-provisioned',action='store_true')
+    p.add_argument('--trace-st',action='store_true')
     p.add_argument('--enable-control',action='store_true');p.add_argument('--max-cycles',type=int,default=1)
     p.add_argument('--read-only-probe',action='store_true')
     p.add_argument('--target-dispatch-return',type=int,choices=(0,1),default=0)

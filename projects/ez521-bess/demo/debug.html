@@ -17,14 +17,17 @@ th{position:sticky;top:0;background:#182331}td{font-family:monospace}
 <main><small>PLC-IDF　 /　 EASY521　 /　 USB 只读</small>
 <header><h1>在线调试</h1><strong id="status">等待采样</strong><button id="pause">冻结画面</button></header>
 <section id="cards"></section>
-<p>网口配置不代表物理链路。X 输入、Y 输出及扩展端子未映射。寄存器可能保留旧值，采样跨扫描周期。</p>
+<p>网口配置不代表物理链路。Y 为输出映像，不能证明端子电压。寄存器可能保留旧值，采样跨扫描周期。</p>
+<section id="pins" style="grid-template-columns:repeat(auto-fit,minmax(104px,1fr))"></section>
+<p id="mapping"></p>
 <nav><input id="search" placeholder="搜索变量或地址，例如 M8013、D240">
-<select id="group"><option>全部</option><option>硬件与系统</option><option>运行变量</option><option>程序接口</option><option>寄存器</option></select>
+<select id="group"><option>全部</option><option>端子</option><option>ST 变量</option><option>硬件与系统</option><option>运行变量</option><option>程序接口</option><option>寄存器</option></select>
 <label><input style="min-width:0" type="checkbox" id="diff"> 仅变化</label><span id="count"></span></nav>
 <table><thead><tr><th>类别</th><th>变量 / 地址</th><th>类型</th><th>当前值</th><th>上一采样</th></tr></thead><tbody></tbody></table>
 <p>— 表示未取得有效值。WORD 同时显示十进制与十六进制。冻结只影响此页面。</p></main>
 <script>
 const $=id=>document.getElementById(id), body=document.querySelector('tbody')
+let catalog={base:{},mapped:{},st:{}}
 let frozen=false, sample=null, prev=new Map(), rows=[]
 function show(v,t){
  if(v==null)return '—'
@@ -52,6 +55,18 @@ function update(s){
  $('cards').replaceChildren()
  $('status').className=sample?'':'warn'
  $('status').textContent=sample?'实时 · '+new Date(s.sample_ms).toLocaleTimeString()+' · 读取 '+s.age_ms+' ms':s.status
+ const pins=$('pins')
+ pins.replaceChildren()
+ for(const [k,t] of Object.entries({...catalog.base,...catalog.mapped})){
+  const v=s.terminals?.[k]??null, pin=document.createElement('button')
+  pin.textContent=k+'  '+(k in catalog.mapped?show(v):'未映射')
+  pin.className=v===true?'on':v==null?'warn':''
+  pin.onclick=()=>{$('search').value=k;$('group').value='端子';$('diff').checked=false;draw()}
+  pins.append(pin)
+  rows.push(['端子',k,t,v])
+ }
+ for(const [k,t] of Object.entries(catalog.st))rows.push(['ST 变量',k,t,s.st?.[k]??null])
+ $('mapping').textContent='已配置 '+Object.keys(catalog.mapped).length+' 个点 · ST 有效值 '+Object.values(s.st??{}).filter(v=>v!=null).length+' / '+Object.keys(catalog.st).length+' · 未发布或无有效决策的变量显示 —'
  if(sample){
   for(const [k,v] of Object.entries({'CPU':s.hardware['CPU GCM'],'IPv4':s.hardware.IPv4,'TCP 会话':s.values.TCP_CONNECTED,'系统错误数':s.hardware['_CurErrLst.Quantity'],'发布序号':s.scan_count})){
    const card=document.createElement('article'),n=document.createElement('b')
@@ -80,5 +95,5 @@ async function poll(){
  setTimeout(poll,500)
 }
 $('pause').disabled=true
-poll()
+fetch("catalog").then(r=>r.json()).then(c=>catalog=c).finally(poll)
 </script></html>

@@ -131,3 +131,13 @@ python -m pytest src/plc_idf/tests/test_ladder.py src/plc_idf/tests/test_ladder_
 [PLCopen FAQ](https://www.plcopen.org/standards/logic/iec-61131-3/faqs/) 明确指出，并不存在任意 IEC 语言之间都能转换的普遍承诺；限制子集才可能获得有限可移植性。[IEC 61131-10 官方介绍](https://www.plcopen.org/standards/logic/iec-61131-10/) 定义包含 ST、LD 等语言的 XML 交换格式，并不意味着每个消费工具都支持所有元素。
 
 [CODESYS 的 LD/FBD 说明](https://content.helpme-codesys.com/en/CODESYS%20LD%20FBD/_ldfbd_start_page.html) 将触点/线圈式 LD 和功能块语言的能力分开说明；其 [ST Block](https://content.helpme-codesys.com/en/CODESYS%20Ladder/_ld_cmd_insert_structuredtextblock.html) 是在梯形图中包含 ST 的具体厂商功能，不能外推成所有 PLC 的兼容保证。本 SDK 不复制或附带需额外许可的标准 XSD。
+
+## 从同一份布尔 ST 导出 FBD 功能块图
+
+FBD 用运算块和引脚连线表示数据流，LD 用触点和线圈表示网络。两种导出共用布尔表达式树。以下命令在仓库根目录、已安装开发环境下运行，输出路径必须尚不存在。
+
+```bash
+python -m plc_idf.fbd examples/open_linux/boolean_ladder/main.st program.fbd.xml
+```
+
+当前支持无反馈的 BOOL 赋值、常量和 AND、OR、NOT。XML 使用 PLCopen TC6 2.01。布尔示例通过本地 XSD 验证。未验证厂商导入，不支持 FBD 回导。EZ521 联合优化的数组和循环尚无法完整导出。建议保留两个 ST 功能块的实现，在上层图中显式连接测量、优化、安全和提交，按调用顺序传递使能和有效标志。此方案仍待实现。

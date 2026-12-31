@@ -7,13 +7,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(ROOT))
 from target import adapter
+from demo import points
+
+MAPPING = points.bindings(ROOT / "data" / "watch")
 from tools import easy521_memory_protocol as codec, easy521_protocol as cpu
 
 
 DEBUG = ("ethernet-status", "m8000", "m8001", "m8013", "cur-error-count", "bess-output-mailbox")
 
 
-def inspect_io(channel, deadline, diag, words):
+def inspect_io(channel, deadline, diag, words, version=2):
     """Collect Easy521 fixed readbacks within the shared deadline, without logging.
 
     Returns raw images and publish() fields for joint v2. Register content
@@ -49,7 +52,8 @@ def inspect_io(channel, deadline, diag, words):
     for i, name in ((17, "raw.operation"), (18, "raw.phase"), (19, "last_dispatch_result"),
                     (22, "control.error"), (23, "CLIENT_ENABLE")):
         runtime[f"D{220+i} {name}"] = diag[i]
-    return {"types": {**adapter._INPUTS, **adapter._OUTPUTS}, "hardware": hardware, "registers": registers, "runtime": runtime,
+    return {"trace": points.read_trace(channel, deadline) if version == 3 else {},
+            "terminals": points.read_points(channel, MAPPING, deadline), "types": {**adapter._INPUTS, **adapter._OUTPUTS}, "hardware": hardware, "registers": registers, "runtime": runtime,
             "sample_ms": time.time_ns() // 1000000}
 
 
@@ -79,7 +83,9 @@ class CDC:
             except ValueError:
                 continue
         else:
-            cpu.parse_read_request(request, profile=cpu.VENDOR_GCM_STATE)
+            seq = int.from_bytes(request[4:6], "little")
+            if not any(request == points.request(p, seq) for p in (*MAPPING.values(), *points.TRACE)):
+                cpu.parse_read_request(request, profile=cpu.VENDOR_GCM_STATE)
         if time.monotonic()>=deadline or self.port.write(request)!=len(request):
             raise OSError("读取请求未完成")
         buf=bytearray()
@@ -99,6 +105,8 @@ def serve(read, page="panel.html"):
     """Serve one local shared sample, expire it on loss and never write logs."""
     token="/"+secrets.token_urlsafe(24)+"/"
     html=Path(__file__).with_name(page).read_bytes()
+    catalog = json.dumps({"st": points.ST, "base": points.BASE,
+                          "mapped": {k: v[2] for k, v in MAPPING.items()}}).encode()
     latest=(0,{"status":"等待 Type-C 采样"})
     def poll():
         nonlocal latest
@@ -118,6 +126,8 @@ def serve(read, page="panel.html"):
                 return self.send_error(403)
             if self.path==token:
                 payload,kind=html,"text/html"
+            elif self.path==token+"catalog":
+                payload,kind=catalog,"application/json"
             elif self.path==token+"sample":
                 t,item=latest
                 if time.monotonic()-t+item.get("age_ms",0)/1000>2:
@@ -142,7 +152,7 @@ def serve(read, page="panel.html"):
 
 def observe_debug():
     """Read a single live joint v2 snapshot. Propagate USB or layout failures."""
-    return adapter._observe("demo", CDC if sys.platform=="win32" else None, inspect_io=inspect_io)
+    return points.enrich(adapter._observe("demo", CDC if sys.platform=="win32" else None, inspect_io=inspect_io), MAPPING)
 
 
 if __name__=="__main__":
