@@ -1,4 +1,4 @@
-"""EZ521 joint v2 offline observer. Fixed memory READ profiles only.
+"""EZ521 joint v2/v3 read-only observer. Fixed memory READ profiles only.
 Windows CDC support requires one matching COM driver. Never controls the PLC.
 """
 import json, secrets, sys, threading, time, webbrowser
@@ -9,7 +9,7 @@ sys.path.insert(0,str(ROOT))
 from target import adapter
 from demo import points
 
-MAPPING = points.bindings(ROOT / "data" / "watch")
+MAPPING, METADATA = points.load_map(ROOT / "data" / "watch")
 from tools import easy521_memory_protocol as codec, easy521_protocol as cpu
 
 
@@ -52,8 +52,11 @@ def inspect_io(channel, deadline, diag, words, version=2):
     for i, name in ((17, "raw.operation"), (18, "raw.phase"), (19, "last_dispatch_result"),
                     (22, "control.error"), (23, "CLIENT_ENABLE")):
         runtime[f"D{220+i} {name}"] = diag[i]
-    return {"trace": points.read_trace(channel, deadline) if version == 3 else {},
-            "terminals": points.read_points(channel, MAPPING, deadline), "types": {**adapter._INPUTS, **adapter._OUTPUTS}, "hardware": hardware, "registers": registers, "runtime": runtime,
+    errors = {}
+    terminals = points.read_points(channel,MAPPING,deadline,errors=errors)
+    trace = points.read_trace(channel,deadline) if version == 3 else {}
+    return {"trace": trace, "version": version, "point_errors": errors,
+            "terminals": terminals, "types": {**adapter._INPUTS, **adapter._OUTPUTS}, "hardware": hardware, "registers": registers, "runtime": runtime,
             "sample_ms": time.time_ns() // 1000000}
 
 
@@ -105,7 +108,7 @@ def serve(read, page="panel.html"):
     """Serve one local shared sample, expire it on loss and never write logs."""
     token="/"+secrets.token_urlsafe(24)+"/"
     html=Path(__file__).with_name(page).read_bytes()
-    catalog = json.dumps({"st": points.ST, "base": points.BASE,
+    catalog = json.dumps({"source": points.source_lines(), "metadata": METADATA, "st": points.ST, "base": points.BASE,
                           "mapped": {k: v[2] for k, v in MAPPING.items()}}).encode()
     latest=(0,{"status":"等待 Type-C 采样"})
     def poll():

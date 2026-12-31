@@ -2,71 +2,192 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Easy521 · 在线调试</title>
 <style>
-*{box-sizing:border-box}body{background:#10161f;color:#dee7ef;font:14px system-ui;margin:0}
-main{max-width:1100px;margin:auto;padding:3vw}header,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-h1{font-size:24px;margin-right:auto}small,p,th{color:#9bafc4;font-weight:400}
-section{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
-article,input,button,select{background:#1b2635;border:1px solid #304259;border-radius:7px;padding:12px;color:inherit}
-button{cursor:pointer}button:hover,input:focus{border-color:#59e5bb}input{flex:1;min-width:155px}
-b{display:block;font:600 18px monospace;margin-top:6px}strong,.on{color:#59e5bb}
-table{width:100%;text-align:left;border-collapse:collapse;margin-top:14px}
-td,th{border-bottom:1px solid #253346;padding:10px 6px;overflow-wrap:anywhere}
-th{position:sticky;top:0;background:#182331}td{font-family:monospace}
-.changed{background:#263932;color:#aff5c6}.warn{color:#ffca74}
+*{box-sizing:border-box}body{background:#101923;color:#e4edf7;font:14px system-ui;margin:0}
+main{max-width:1380px;margin:auto;padding:2.5vw}header,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h1{font-size:24px;margin:16px auto 16px 0}small,p,th{color:#a5bad1;font-weight:400}
+section{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:8px}
+article,input,button,select,details{background:#1b2a3a;border:1px solid #34485c;border-radius:7px;padding:10px;color:inherit}
+button,summary,tbody tr{cursor:pointer}button:hover,input:focus,button.selected{border-color:#59e5bb}input{flex:1;min-width:155px}
+b{display:block;font:600 17px monospace;margin-top:6px}strong,.on{color:#59e5bb}.warn{color:#ffca74}
+table{width:100%;text-align:left;border-collapse:collapse;margin-top:8px}
+td,th{border-bottom:1px solid #2b3b4b;padding:9px 6px;overflow-wrap:anywhere}
+th{position:sticky;top:0;background:#182331}td,code,.bank button{font:13px ui-monospace,Consolas,monospace}
+.changed{background:#263932;color:#aff5c6}tbody tr:hover,.picked{background:#254058}
+.bank{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px;margin:6px 0 12px}
+.bank button{text-align:left;overflow-wrap:anywhere}.bank button b{font-size:14px}
+.bank .on{background:#153d39;border-color:#2f7866}details{margin-bottom:14px}
+#code{overflow:auto;max-height:360px;background:#0e1822;line-height:1.7;border-radius:6px}
+#code div{white-space:pre;min-width:max-content;padding:3px 10px}
+#code small{display:inline-block;width:45px;color:#7792ac}
+#code button{padding:1px 4px;border:0;border-radius:3px;font:inherit;background:#22374b;color:#aed6ff}
+#code button.selected{outline:1px solid #59e5bb}#code em{color:#59e5bb;font-style:normal}
+#tableWrap{max-height:60vh;overflow:auto}#inspect{margin:12px 0;display:flex;align-items:center;gap:15px;flex-wrap:wrap}
+#inspect span{flex:1;overflow-wrap:anywhere}#trend{width:200px;height:42px}
+@media(max-width:880px){.bank{grid-template-columns:repeat(4,minmax(0,1fr))}td,th{padding:8px 3px;font-size:12px}#trend{width:120px}}
 </style>
-<main><small>PLC-IDF　 /　 EASY521　 /　 USB 只读</small>
-<header><h1>在线调试</h1><strong id="status">等待采样</strong><button id="pause">冻结画面</button></header>
+<main><small>PLC-IDF　 /　 EASY521-0808TN　 /　 TYPE-C 只读</small>
+<header><h1>在线调试</h1><strong id="status">等待采样</strong><button id="pause" disabled>冻结画面</button></header>
 <section id="cards"></section>
-<p>网口配置不代表物理链路。Y 为输出映像，不能证明端子电压。寄存器可能保留旧值，采样跨扫描周期。</p>
-<section id="pins" style="grid-template-columns:repeat(auto-fit,minmax(104px,1fr))"></section>
 <p id="mapping"></p>
-<nav><input id="search" placeholder="搜索变量或地址，例如 M8013、D240">
+<div id="pins"></div>
+<p>Y、DO 和 AO 显示输出映像。实际端子电压和执行器动作需独立反馈。网口配置不代表物理链路。</p>
+<details id="source"><summary>ST 源码与变量 · 查看功能块退出值</summary>
+<nav><select id="block" aria-label="功能块"></select><p>本地源码，未核对运行镜像。点击变量筛选。动态下标展开整组，无法还原循环每一步。</p></nav>
+<div id="code"></div></details>
+<nav><input id="search" placeholder="搜索变量、点位、符号或地址">
 <select id="group"><option>全部</option><option>端子</option><option>ST 变量</option><option>硬件与系统</option><option>运行变量</option><option>程序接口</option><option>寄存器</option></select>
-<label><input style="min-width:0" type="checkbox" id="diff"> 仅变化</label><span id="count"></span></nav>
-<table><thead><tr><th>类别</th><th>变量 / 地址</th><th>类型</th><th>当前值</th><th>上一采样</th></tr></thead><tbody></tbody></table>
-<p>— 表示未取得有效值。WORD 同时显示十进制与十六进制。冻结只影响此页面。</p></main>
+<label><input style="min-width:0" type="checkbox" id="diff"> 仅变化</label>
+<label><input style="min-width:0" type="checkbox" id="valid"> 仅有效</label><span id="count"></span></nav>
+<article id="inspect"><span id="detail">点选任一端子或表格行，查看原始值和最近 60 次有效采样趋势。</span>
+<canvas id="trend" width="400" height="84"></canvas></article>
+<div id="tableWrap"><table><thead><tr><th>类别</th><th>变量 / 地址</th><th>类型</th><th>当前值</th><th>上一采样</th><th>原始值 / 状态</th></tr></thead><tbody></tbody></table></div>
+<p>— 表示未取得有效值。采样跨扫描周期，寄存器可能保留旧数据。冻结仅影响本页，趋势只保留在内存。</p></main>
 <script>
 const $=id=>document.getElementById(id), body=document.querySelector('tbody')
-let catalog={base:{},mapped:{},st:{}}
-let frozen=false, sample=null, prev=new Map(), rows=[]
+let catalog={base:{},mapped:{},st:{},metadata:{},source:{}}
+let frozen=false, sample=null, prev=new Map(), rows=[], selected='', historyPoints=[]
+const pinButtons=new Map(), codeValues=[]
 function show(v,t){
  if(v==null)return '—'
  if(typeof v==='boolean')return v?'● ON':'○ OFF'
- return t==='WORD'?v+' / 0x'+v.toString(16).padStart(4,'0').toUpperCase():String(v)
+ if(t==='WORD'||t==='DWORD')return v+' / 0x'+v.toString(16).padStart(t==='WORD'?4:8,'0').toUpperCase()
+ return String(v)
+}
+function format(k,v,t){
+ const m=catalog.metadata[k]
+ if(!m||v==null||typeof v!=='number')return show(v,t)
+ const x=v*(m.gain??1)+(m.offset??0)
+ return Number.isFinite(x)?Number(x.toPrecision(8))+' '+(m.unit??''):'换算超限'
+}
+function detail(k,v,t,g){
+ if(g==='端子'){
+  if(!(k in catalog.mapped))return '未映射'
+  if(sample?.point_errors?.[k])return sample.point_errors[k]
+  return v==null?'未取得':show(v,t)
+ }
+ if(g==='ST 变量'){
+  if(!sample)return '未采样'
+  if(v!=null)return sample.st_origin==='snapshot'?'退出快照':'决策映射'
+  return sample.st_origin==='unavailable'?'无匹配决策':sample.version===2?'v2 未发布':'快照无效'
+ }
+ return v==null?'未知':g==='寄存器'?'原始字':'已采样'
+}
+function choose(k,group,filter=false){
+ if(k!==selected)historyPoints=[]
+ selected=k
+ if(filter){
+  $('search').value=k;$('group').value=group;$('diff').checked=$('valid').checked=false
+  $('tableWrap').scrollTop=0
+ }
+ draw();inspect(false)
+}
+function inspect(append){
+ const row=rows.find(r=>r[1]===selected), ctx=$('trend').getContext('2d')
+ ctx.clearRect(0,0,400,84)
+ if(!selected)return
+ const [g,k,t,v]=row??['',selected,'',null], m=catalog.metadata[k]
+ $('detail').textContent=[k,m?.description,m?.symbol,m?.address,t,format(k,v,t),detail(k,v,t,g)].filter(Boolean).join('  ·  ')
+ if(!['number','boolean'].includes(typeof v)){historyPoints=[];return}
+ if(append||!historyPoints.length){historyPoints.push(Number(v));if(historyPoints.length>60)historyPoints.shift()}
+ const min=Math.min(...historyPoints),max=Math.max(...historyPoints)
+ ctx.strokeStyle='#59e5bb';ctx.lineWidth=3;ctx.beginPath()
+ historyPoints.forEach((val,i)=>{
+  const x=2+i*396/59,y=min===max?42:79-(val-min)*74/(max-min)
+  if(i===0)ctx.moveTo(x,y)
+  ctx.lineTo(x+1,y)
+ })
+ ctx.stroke()
 }
 function draw(){
  const q=$('search').value.trim().toLowerCase(), fragment=document.createDocumentFragment()
  for(const [g,k,t,v] of rows){
-  const old=prev.get(k), changed=prev.has(k)&&v!==old
-  if(($('group').selectedIndex&&$('group').value!==g)||!k.toLowerCase().includes(q)||($('diff').checked&&!changed))continue
+  const old=prev.get(k), changed=old!=null&&v!=null&&v!==old, m=catalog.metadata[k]
+  if(($('group').selectedIndex&&$('group').value!==g)||($('diff').checked&&!changed)||($('valid').checked&&v==null))continue
+  if(q&&![k,m?.symbol,m?.description,m?.address].some(s=>s?.toLowerCase().includes(q)))continue
   const tr=document.createElement('tr')
-  if(changed)tr.className='changed'
-  for(const text of [g,k,t,show(v,t),show(old,t)])tr.insertCell().textContent=text
+  tr.className=k===selected?'picked':changed?'changed':''
+  for(const text of [g,k,t,format(k,v,t),format(k,old,t),detail(k,v,t,g)])tr.insertCell().textContent=text
   if(v===true)tr.cells[3].className='on'
+  tr.onclick=()=>choose(k,g)
   fragment.append(tr)
  }
  $('count').textContent=fragment.childElementCount+' / '+rows.length
  body.replaceChildren(fragment)
+ for(const [key,button] of pinButtons)button.classList.toggle('selected',selected===key)
+ for(const [key,button] of codeValues)button.classList.toggle('selected',key===selected)
 }
+function setup(){
+ const banks=new Map()
+ for(const k of Object.keys({...catalog.base,...catalog.mapped})){
+  const group=k.replace(/\d+$/,'')
+  if(!banks.has(group)){
+   const label=document.createElement('small'), bank=document.createElement('div')
+   label.textContent=group==='X'?'X / 数字输入':group==='Y'?'Y / 数字输出':group
+   bank.className='bank';banks.set(group,bank);$('pins').append(label,bank)
+  }
+  const button=document.createElement('button'), v=document.createElement('b')
+  button.append(k,v);button.onclick=()=>choose(k,'端子',true)
+  button.title=catalog.metadata[k]?.description??k
+  pinButtons.set(k,button);banks.get(group).append(button)
+ }
+ for(const k of Object.keys(catalog.source))$('block').add(new Option(k))
+ renderCode()
+}
+function renderCode(){
+ const block=$('block').value, fragment=document.createDocumentFragment()
+ const keys=new Map()
+ for(const k of Object.keys(catalog.st))if(k.startsWith(block+'.')){
+  const name=k.slice(block.length+1)
+  keys.set(name.toUpperCase(),k)
+  if(name.includes('['))keys.set(name.split('[')[0].toUpperCase(),k.split('[')[0]+'[')
+ }
+ codeValues.length=0
+ let comment=false
+ for(const [index,line] of (catalog.source[block]??[]).entries()){
+  const row=document.createElement('div'), number=document.createElement('small')
+  number.textContent=index+1;row.append(number)
+  let pos=0
+  for(const match of line.matchAll(/\(\*|\*\)|\/\/.*|[A-Za-z_]\w*(?:\[\d+\])?/g)){
+   const word=match[0];if(word==='(*')comment=true
+   if(word==='*)')comment=false
+   const key=keys.get(word.toUpperCase())
+   if(!key||comment)continue
+   const button=document.createElement('button'), mark=document.createElement('em')
+   button.append(word,mark);button.onclick=()=>choose(key,'ST 变量',true)
+   row.append(line.slice(pos,match.index),button)
+   pos=match.index+word.length
+   codeValues.push([key,button,mark])
+  }
+  row.append(line.slice(pos));fragment.append(row)
+ }
+ $('code').replaceChildren(fragment);$('code').scrollTop=0;refreshCode()
+}
+function refreshCode(){
+ for(const [key,button,mark] of codeValues){
+  const v=sample?.st?.[key]
+  mark.textContent=key.endsWith('[')?' ↗':'  '+show(v,catalog.st[key])
+  button.title=key
+ }
+}
+$('block').onchange=renderCode
+$('source').ontoggle=refreshCode
 function update(s){
  if(s.sample_ms&&sample?.sample_ms===s.sample_ms)return
- prev=new Map(s.hardware&&sample&&s.scan_count>=sample.scan_count?rows.map(([,k,,v])=>[k,v]):[])
+ const continuous=s.hardware&&sample&&s.scan_count>=sample.scan_count&&s.version===sample.version
+ prev=new Map(continuous?rows.map(([,k,,v])=>[k,v]):[])
+ if(!continuous)historyPoints=[]
  rows=[]; sample=s.hardware?s:null
  $('cards').replaceChildren()
  $('status').className=sample?'':'warn'
- $('status').textContent=sample?'实时 · '+new Date(s.sample_ms).toLocaleTimeString()+' · 读取 '+s.age_ms+' ms':s.status
- const pins=$('pins')
- pins.replaceChildren()
- for(const [k,t] of Object.entries({...catalog.base,...catalog.mapped})){
-  const v=s.terminals?.[k]??null, pin=document.createElement('button')
-  pin.textContent=k+'  '+(k in catalog.mapped?show(v):'未映射')
-  pin.className=v===true?'on':v==null?'warn':''
-  pin.onclick=()=>{$('search').value=k;$('group').value='端子';$('diff').checked=false;draw()}
-  pins.append(pin)
+ $('status').textContent=sample?'实时 · v'+s.version+' · '+new Date(s.sample_ms).toLocaleTimeString()+' · 读取 '+s.age_ms+' ms':s.status
+ for(const [k,button] of pinButtons){
+  const v=s.terminals?.[k]??null,t=catalog.mapped[k]??'BOOL'
+  button.lastChild.textContent=k in catalog.mapped?format(k,v,t):'未映射'
+  button.className=v===true?'on':v==null?'warn':''
   rows.push(['端子',k,t,v])
  }
  for(const [k,t] of Object.entries(catalog.st))rows.push(['ST 变量',k,t,s.st?.[k]??null])
- $('mapping').textContent='已配置 '+Object.keys(catalog.mapped).length+' 个点 · ST 有效值 '+Object.values(s.st??{}).filter(v=>v!=null).length+' / '+Object.keys(catalog.st).length+' · 未发布或无有效决策的变量显示 —'
+ $('mapping').textContent='端子已配置 '+Object.keys(catalog.mapped).length+' / '+pinButtons.size+' · ST 有效值 '+Object.values(s.st??{}).filter(v=>v!=null).length+' / '+Object.keys(catalog.st).length+' · '+({snapshot:'功能块退出快照',aliases:'决策字段映射',unavailable:'无匹配决策'}[s.st_origin]??'未采样')
  if(sample){
   for(const [k,v] of Object.entries({'CPU':s.hardware['CPU GCM'],'IPv4':s.hardware.IPv4,'TCP 会话':s.values.TCP_CONNECTED,'系统错误数':s.hardware['_CurErrLst.Quantity'],'发布序号':s.scan_count})){
    const card=document.createElement('article'),n=document.createElement('b')
@@ -76,9 +197,10 @@ function update(s){
    for(const [k,v] of Object.entries(obj))rows.push([g,k,s.types[k]??(typeof v==='boolean'?'BOOL':typeof v==='string'?'文本':'数值'),v])
   for(const [base,words] of Object.entries(s.registers))words.forEach((v,i)=>rows.push(['寄存器','D'+(+base+i),'WORD',v]))
  }
- draw()
+ refreshCode()
+ draw();inspect(true)
 }
-for(const id of ['search','group','diff'])$(id).oninput=draw
+for(const id of ['search','group','diff','valid'])$(id).oninput=draw
 $('pause').onclick=()=>{
  frozen=!frozen
  $('pause').textContent=frozen?'恢复刷新':'冻结画面'
@@ -94,6 +216,6 @@ async function poll(){
  $('pause').disabled=!sample
  setTimeout(poll,500)
 }
-$('pause').disabled=true
-fetch("catalog").then(r=>r.json()).then(c=>catalog=c).finally(poll)
+fetch('catalog').then(r=>r.json()).then(c=>{catalog=c;setup();poll()})
+ .catch(()=>update({status:'无法加载点位表，请刷新页面'}))
 </script></html>

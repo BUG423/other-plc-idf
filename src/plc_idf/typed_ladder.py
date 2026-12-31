@@ -135,11 +135,11 @@ class _Drawing:
         Their output points refer to the same storage after the call. They
         do not generate another assignment or an implicit copy in ST.
         """
-        x = max(w.x for w in inputs.values()) + 52
+        x = max((w.x for w in inputs.values()), default=10) + 52
         title = kind + ("  " + instance if instance else "")
-        width = max(165, 8*len(title)+28, 8*(max(map(len, inputs))+max(map(len, outputs),default=0))+72)
+        width = max(165, 8*len(title)+28, 8*(max(map(len, inputs), default=0)+max(map(len, outputs),default=0))+72)
         height = 36+24*max(len(inputs), len(outputs)+len(inouts))
-        y = max(42, self.y-62)
+        y = max(42, self.y-62) if inputs else self.y
         self.y = y+height+22
         attrs = {"instanceName": instance} if instance else {}
         node, key = self.node("block", x, y, width, height, typeName=kind, **attrs)

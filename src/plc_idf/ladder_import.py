@@ -124,6 +124,12 @@ def _project(xml):
     prefixes = (f"{{{NS}}}", "{http://www.plcopen.org/xml/tc6_0200}")
     _require(root.tag in (prefix + "project" for prefix in prefixes), "expected TC6 2.0/2.01 project")
     prefix = root.tag[:-len("project")]
+    from .plcopen_vendor import catalog_hash, vendor_signatures
+    for header in root.findall(prefix+"fileHeader"):
+        stamp = header.get("contentDescription", "")
+        if stamp.startswith("plcidf.vendor.v1:"):
+            _require(stamp == "plcidf.vendor.v1:"+catalog_hash(vendor_signatures()),
+                     "vendor catalog mismatch: supply the same declared signatures")
     # Ignore layout and documentation, never evaluate vendor extensions. In
     # particular, handleUnknown=implementation can carry executable logic.
     pending = [(root, 0)]
@@ -144,6 +150,10 @@ def _project(xml):
                 node.remove(child)
             else:
                 pending.append((child, depth + 1))
+    # Only after namespace, depth and vendor-extension checks. Shared
+    # TC6 variable nodes carry the same edge/storage attributes as LD.
+    for graph in root.findall("types/pous/pou/body/FBD"):
+        _normalize_fbd(graph)
     _only(root, "types", "instances")
     types = _one(root, "types")
     _only(types, "dataTypes", "pous")
@@ -160,6 +170,48 @@ def _project(xml):
     body = _one(pou, "body")
     _only(body, "LD")
     return root, pou, _one(body, "LD")
+
+
+def _normalize_fbd(graph):
+    """Lower sanitized FBD edge inputs and stateful outputs to LD equivalents."""
+    graph.tag = "LD"
+    used = {_id(n.get("localId")) for n in graph}
+    used.update(_id(c.get("refLocalId")) for c in graph.iter("connection"))
+    rail = 1
+    while rail in used:
+        rail += 1
+    needs_power = False
+    for node in graph:
+        _require(node.tag not in ("coil","contact","leftPowerRail","rightPowerRail"),
+                 "unexpected LD element in FBD")
+        if node.get("edge","none")=="none" and node.get("storage","none")=="none":
+            continue
+        if node.tag=="outVariable":
+            _only(node, "expression", "connectionPointIn")
+            node.tag = "coil"
+        elif node.tag=="inVariable":
+            _only(node, "expression", "connectionPointOut")
+            node.tag = "contact"
+            needs_power = True
+            ET.SubElement(ET.SubElement(node, "connectionPointIn"), "connection", refLocalId=str(rail))
+        else:
+            continue
+        _one(node,"expression").tag = "variable"
+    if needs_power:
+        ET.SubElement(graph, "leftPowerRail", localId=str(rail))
+
+
+def _state_link(ld):
+    """Route links back to named FB outputs to the ordered instance reader."""
+    blocks = {_id(n.get("localId")): _id(n.get("executionOrderId","0"))
+              for n in ld.findall("block") if n.get("instanceName")}
+    for block in ld.findall("block"):
+        order = _id(block.get("executionOrderId","0"))
+        for link in block.findall("inputVariables/variable/connectionPointIn/connection"):
+            key = _id(link.get("refLocalId"))
+            if key in blocks and (key == _id(block.get("localId")) or order and order <= blocks[key]):
+                return True
+    return False
 
 
 def _task(root, name, cycle_ms):
@@ -739,7 +791,7 @@ def parse_ld(xml: str, *, program_name: str | None = None, cycle_ms: int | None 
     interface = _one(pou, "interface")
     multiple = len(root.findall("types/pous/pou")) > 1
     from .plcopen_vendor import vendor_signature
-    flow = (multiple or any(node.tag in {"label", "jump", "return", "inOutVariable"} for node in ld)
+    flow = (multiple or _state_link(ld) or any(node.tag in {"label", "jump", "return", "inOutVariable"} for node in ld)
             or interface.find("inOutVars") is not None
             or any(vendor_signature(node.get("typeName", "")) for node in ld.findall("block"))
             or bool(root.findall("types/dataTypes/dataType"))

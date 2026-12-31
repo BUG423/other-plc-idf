@@ -26,9 +26,9 @@ PLC-IDF 参考 ESP-IDF 的开发流程，用 ST 编写控制程序，用一套�
 
 | 开发任务 | PLC-IDF 提供的能力 |
 | --- | --- |
-| 编写控制逻辑 | ST、梯形图、[FBD 功能块图和 PLCopen XML](docs/usage/PLCOPEN_FLOW.md) 共用草稿。支持的网络和引脚可直接改图，无法转换的内容会明确提示 |
+| 编写控制逻辑 | ST、梯形图、[FBD 功能块图和 PLCopen XML](docs/usage/PLCOPEN_FLOW.md) 共用草稿。可编辑[厂商指令引脚](docs/usage/VENDOR.md)，识别有明确状态来源的反馈连线 |
 | 快速运行 | `dev` 在 Linux 或 macOS 用 MatIEC 编译、部署到本机内存并打开编辑服务，默认记录执行轨迹 |
-| 查看接口 | 只看 I/O、按类型搜索、标出未知值、对照基准帧、查看时序和语句轨迹 |
+| 查看接口 | 按类型筛选 I/O、标出未知值、对照基准帧和语句轨迹。[Easy521 调试窗口](projects/ez521-bess/demo/DEBUG.md)可查看已映射端子、模拟量和 ST 变量 |
 | 验证改动 | `verify` 按场景逐扫描检查输入和输出，编辑器可对比两份程序并定位首处差异 |
 | 接入设备 | `deploy` 将同一次构建的完整应用交给目标适配器，逐步核对下装、启动及监控身份 |
 

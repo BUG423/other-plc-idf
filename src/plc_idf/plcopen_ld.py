@@ -7,6 +7,7 @@ Graph-only scalar LD with shared wires uses the existing DAG importer.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 import hashlib
 import re
@@ -140,7 +141,9 @@ class _Writer:
             _require(kind in self.model.block_outputs, "unsupported block signature")
             refs = _references(self.model,kind,dict(step.inputs),step.outputs)
             inputs = self.arguments(dict(step.inputs),refs)
-            _require(inputs, "LD call requires at least one connected input")
+            sig = signature(kind)
+            _require(inputs or (sig and not sig.inputs and sig.outputs),
+                     "LD call requires connected inputs or a declared output-only block")
             outputs = {k:t for k,t in self.model.block_pins[kind].items() if k in self.model.block_outputs[kind]}
             wires = graph.block(kind, inputs, outputs, None if procedure else step.name, inouts=refs)
             graph.networks.append({"block":kind, "target":step.name, "order":len(graph.ld)})
@@ -193,7 +196,20 @@ class _Reader:
             if n.tag == "leftPowerRail":
                 _only(n,"connectionPointOut")
                 self.rails.add(key)
+        # A link from a named FB's output can denote the value already
+        # stored in that instance. A combinational loop has no such state.
+        # Only explicit scan order or a self-input fixes the read boundary.
+        self.instances = {}
+        self.ordered = bool(any(ranks))
+        for block in ld.findall("block"):
+            instance = block.get("instanceName")
+            if instance:
+                ports = {v.get("formalParameter","").upper()
+                         for v in block.findall("outputVariables/variable")}
+                self.instances[_id(block.get("localId"))] = (instance.upper(), ports)
+        self.call_counts = Counter(name for name, _ in self.instances.values())
         for _, node in sorted(zip(ranks,ordered),key=lambda pair:pair[0]):
+            self.current = _id(node.get("localId"))
             self.node(node)
         for node in ld:
             if node.tag == "rightPowerRail":
@@ -216,6 +232,13 @@ class _Reader:
             if ref in self.rails:
                 _require(not pin, "unsupported named power output")
                 parts.append(Term("TRUE"))
+                continue
+            if node.tag=="variable" and ref in self.instances and not reference:
+                instance, ports = self.instances[ref]
+                _require(ref == self.current or (self.ordered and self.call_counts[instance] == 1),
+                         "ambiguous FB feedback: use a single ordered call or explicit variable")
+                _require(pin and pin in ports, "feedback requires an explicit FB output")
+                parts.append(_atom(instance+"."+pin, self.model))
                 continue
             _require(ref in self.wires, "missing, reused or out-of-order LD connection")
             expected, value = self.wires.pop(ref)
@@ -273,7 +296,8 @@ class _Reader:
             _require(procedure or instance not in self.model.readonly,
                      "stateful LD block requires a writable instance")
             _require(not procedure or inputs.keys()==sig.inputs.keys(), "incomplete procedure inputs")
-            _require(inputs and outputs.keys() <= self.model.block_outputs[name] and
+            _require((inputs or (sig and not sig.inputs and outputs)) and
+                     outputs.keys() <= self.model.block_outputs[name] and
                      inputs.keys() <= self.model.block_pins[name].keys()-self.model.block_outputs[name], "unknown block pin")
             for pin, term in inputs.items():
                 self.model.check_value(term.text(), self.model.block_pins[name][pin])
@@ -501,6 +525,16 @@ def export_flow(source, program_name=None, *, signals=None):
             writer.operation(step)
         xml, svg = graph.finish({}, task)
         _require(len(xml.encode()) <= 4*1024*1024, "LD XML exceeds 4 MiB")
+        from .plcopen_vendor import catalog_hash, vendor_signatures
+        catalog = vendor_signatures()
+        if catalog:
+            # Optional TC6 header metadata binds external pin order and types,
+            # without embedding a library, hidden code or custom graph nodes.
+            from xml.etree import ElementTree as ET
+            root = ET.fromstring(xml)
+            root.find("{*}fileHeader").set("contentDescription",
+                                         "plcidf.vendor.v1:"+catalog_hash(catalog))
+            xml = ET.tostring(root, encoding="unicode", xml_declaration=True)
         parsed = parse_ld(xml)
         model = {"schema":"plcidf.ladder.flow.v1","program":name,
                  "source_sha256":hashlib.sha256(source.encode()).hexdigest(),
@@ -511,8 +545,6 @@ def export_flow(source, program_name=None, *, signals=None):
                  "vendor_import_verified":False,"device_compilation_verified":False}
         if parsed.get("explicit_jumps"):
             model["explicit_jumps"] = True
-        from .plcopen_vendor import catalog_hash, vendor_signatures
-        catalog = vendor_signatures()
         if catalog:
             model.update(vendor_catalog_sha256=catalog_hash(catalog), vendor_execution_verified=False)
         return {"xml":xml,"svg":svg,"model":model}

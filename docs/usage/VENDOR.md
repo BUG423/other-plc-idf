@@ -1,6 +1,6 @@
 # 用项目声明编辑外部指令
 
-手里只有库函数的名称和引脚表时，可以先把调用接进梯形图。编辑器按项目声明显示引脚、方向和类型，并把修改同步到 ST 与 [PLCopen XML](PLCOPEN_FLOW.md)。库内部算法、设备地址和执行时间需要另行验证。
+手里只有库函数的名称和引脚表时，可以先把调用接进梯形图。编辑器按项目声明显示引脚、方向和类型，并把修改同步到 ST、FBD 与 [PLCopen XML](PLCOPEN_FLOW.md)。库内部算法、设备地址和执行时间需要另行验证。
 
 ## 定义引脚
 
@@ -89,15 +89,17 @@ plcidf ladder export "$project/main.st" --plcopen --vendor "$catalog" \
   --output-dir "$work/ld" --json
 plcidf ladder import "$work/ld/program.ld.xml" --vendor "$catalog" \
   --output "$work/roundtrip.st" --json
+python -m plc_idf.fbd --flow --vendor "$catalog" "$project/main.st" "$work/program.fbd.xml"
+plcidf ladder import "$work/program.fbd.xml" --vendor "$catalog" --output "$work/from-fbd.st" --json
 ```
 
-`--vendor` 用于 PLCopen XML 与 ST 交换，不与 `--structured` 或 `--new-project` 混用。导出的 `ladder.json` 和两份命令行报告均含 `vendor_catalog_sha256`，可用来核对规范化签名、别名、引脚顺序与类型。这个摘要不标识库实现。XML 不携带库文件、实现代码或项目声明文件。接收方也需要匹配的原型与实际库，特别要核对引脚同名但含义不同的库版本。
+`--vendor` 用于 PLCopen XML 与 ST 交换，不与 `--structured` 或 `--new-project` 混用。导出的 `ladder.json` 和两份命令行报告均含 `vendor_catalog_sha256`，可用来核对规范化签名、别名、引脚顺序与类型。新导出的 LD 和 FBD 还将摘要写入 TC6 文件头的 `contentDescription`。带标记的文件在导入时核对整个本地指令表，声明不匹配则拒绝。外部软件可能丢弃文件头信息，未携带该标记的文件仍按本地声明校验。这个摘要不标识库实现。XML 不携带库文件、实现代码或项目声明文件。接收方也需要匹配的原型与实际库，特别要核对引脚同名但含义不同的库版本。
 
 ## 读数与验证边界
 
 `Demo.Send` 的 `Start`、`Count`、`Ack` 直接绑定 `Run`、`Y`、`Confirmed`。有对应采样时可查看这些变量的值。若 `Ready` 为假，调用被跳过，`Confirmed` 可能保留上次结果。一次扫描末值本身不能证明执行了该指令或设备确认了操作。无采样、没有可读映射或未观察到的内部状态保持未知。声明文件不会加载库、生成模拟读数或写入设备。
 
-支持的标量为 `BOOL`、`SINT`、`USINT`、`INT`、`UINT`、`DINT`、`UDINT`、`BYTE`、`WORD`、`DWORD`、`REAL`、`LREAL` 和 `TIME`。每条指令须有 1 至 64 个输入，最多 64 个输出。`aliases` 可列出最多 16 个等价调用名，XML 保留调用所用的名称，标识符按 IEC 惯例忽略大小写。支持点分名称，最多 8 段、总长 128 个字符，每段遵循 SDK 的 IEC 标识符规则。
+支持的标量为 `BOOL`、`SINT`、`USINT`、`INT`、`UINT`、`DINT`、`UDINT`、`BYTE`、`WORD`、`DWORD`、`REAL`、`LREAL` 和 `TIME`。每条指令最多 64 个输入和 64 个输出。函数必须有输入。只有输出的过程和功能块使用空的 inputs 对象，例如 `{"name":"Drive.Status","kind":"procedure","inputs":{},"outputs":{"Ok":"BOOL"}}`。`aliases` 可列出最多 16 个等价调用名，XML 保留调用所用的名称，标识符按 IEC 惯例忽略大小写。支持点分名称，最多 8 段、总长 128 个字符，每段遵循 SDK 的 IEC 标识符规则。
 
 声明文件限 256 KiB 的 UTF-8 普通文件，含别名最多 256 个名称。拒绝符号链接、重复字段、名称冲突和未知字段。重载、变长参数、私有二进制指令、厂商专用语法和未知扩展没有通用转换规则。无法确定原型时，PLCopen 转换会报告错误。
 

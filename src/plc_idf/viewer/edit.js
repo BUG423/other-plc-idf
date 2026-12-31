@@ -358,6 +358,36 @@ function createEditor() {
       xml.value=new XMLSerializer().serializeToString(doc);
       xml.oninput();
     };
+    const feedback=link=>{
+      const origin=nodes.get(attr(link,"refLocalId")), dest=link.closest("block");
+      return origin?.hasAttribute("instanceName") && dest &&
+        +attr(origin,"executionOrderId")>=+attr(dest,"executionOrderId");
+    };
+    // Replacing a feedback link with an explicit operand needs its own
+    // ordered input node. Only discard genuinely unused, pure leaves.
+    function reconnect(wire,target,raw) {
+      const old=nodes.get(attr(wire,"refLocalId"));
+      if(raw.startsWith("=")){
+        const value=raw.slice(1).trim();
+        if (!value) return;
+        const source=doc.createElementNS(body.namespaceURI,"inVariable");
+        const expr=doc.createElementNS(body.namespaceURI,"expression");
+        expr.textContent=value; source.append(expr);
+        source.setAttribute("localId",String(Math.max(...Array.from(nodes.keys(),Number))+1));
+        body.insertBefore(source,target);
+        let index=0;
+        for (const n of body.children) n.setAttribute("executionOrderId",String(++index));
+        wire.setAttribute("refLocalId",attr(source,"localId"));
+        wire.removeAttribute("formalParameter");
+      } else {
+        const match=/^(\d+)(?:\.([A-Za-z_]\w*))?$/.exec(raw);
+        if (!match || !nodes.has(match[1])) return note("找不到该来源节点",true);
+        wire.setAttribute("refLocalId",match[1]);
+        if (match[2]) wire.setAttribute("formalParameter",match[2]); else wire.removeAttribute("formalParameter");
+      }
+      if (old?.localName==="inVariable" && !body.querySelector('connection[refLocalId="'+attr(old,"localId")+'"]')) old.remove();
+      commit();
+    }
     let w=0,h=0;
     for (const [id,n] of nodes) {
       const pos=n.querySelector("position"), x=Number(attr(pos,"x")), y=Number(attr(pos,"y"));
@@ -368,12 +398,17 @@ function createEditor() {
       Object.assign(box.style,{left:x+"px",top:y+"px",width:width+"px",height:height+"px"});
       title.textContent=(attr(n,"negated")==="true"?"¬ ":"")+text(n);
       title.title="#"+id+" "+n.localName+" "+attr(n,"instanceName");
+      if (n.hasAttribute("instanceName")) title.textContent+=" · "+attr(n,"instanceName");
       const expr=n.querySelector("expression");
       const field=["typeName","label","name"].find(a=>n.hasAttribute(a));
       title.disabled=!expr&&!field;
       title.onclick=()=>{
         const value=prompt("修改 "+n.localName+" #"+id,text(n))?.trim();
         if (!value || value===text(n)) return;
+        if(n.localName==="label"){
+          for (const jump of body.querySelectorAll("jump"))
+            if(attr(jump,"label").toUpperCase()===text(n).toUpperCase()) jump.setAttribute("label",value);
+        }
         if (expr) expr.textContent=value; else n.setAttribute(field,value);
         commit();
       };
@@ -384,17 +419,18 @@ function createEditor() {
         const b=document.createElement("button"), wire=pin.querySelector("connection");
         b.className=wire?"feed":"sink";b.textContent=attr(pin,"formalParameter");
         b.style.top=(Number(attr(rel,"y"))-10)+"px";b.disabled=!wire;
+        if(pin.parentElement.localName==="inOutVariables") b.textContent="↔ "+b.textContent;
         if (wire) {
           const ref=attr(wire,"refLocalId"), old=ref+"."+attr(wire,"formalParameter");
           b.title="来自 #"+old+" · 点击改接";
+          if(feedback(wire)){
+            b.textContent="↶ "+b.textContent;
+            b.classList.add("feedback");
+            b.title+=" · 反馈，取本次调用前保存的输出";
+          }
           b.onclick=()=>{
-            const val=prompt("来源节点编号及输出引脚，例如 4.OUT 或 3",old.replace(/\.$/,""))?.trim();
-            if (!val) return;
-            const match=/^(\d+)(?:\.([A-Za-z_]\w*))?$/.exec(val);
-            if (!match || !nodes.has(match[1])) return note("找不到该来源节点",true);
-            wire.setAttribute("refLocalId",match[1]);
-            if (match[2]) wire.setAttribute("formalParameter",match[2]); else wire.removeAttribute("formalParameter");
-            commit();
+            const val=prompt("输入来源编号（如 4.OUT）或 =变量名、=常量",old.replace(/\.$/,""))?.trim();
+            if (val) reconnect(wire,n,val);
           };
         }
         box.append(b);
@@ -402,10 +438,11 @@ function createEditor() {
       for (const conn of n.querySelectorAll("connection")) {
         const line=document.createElementNS(links.namespaceURI,"polyline");
         line.setAttribute("points",Array.from(conn.children,p=>attr(p,"x")+","+attr(p,"y")).join(" "));
+        if (feedback(conn)) line.classList.add("feedback");
         links.append(line);
       }
       const number=document.createElement("small");number.textContent="#"+id;
-      if (expr && current && current.kind!=="function" &&
+      if (expr && current && current.kind!=="function" && !/^(TRUE|FALSE)$/i.test(expr.textContent) &&
           /^[a-z_]\w*(?:\.\w+|\[\d+\])*$/i.test(expr.textContent)) {
         const badge=document.createElement("small");
         badge.dataset.reading=current.prefix+expr.textContent.toUpperCase();

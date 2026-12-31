@@ -90,7 +90,10 @@ def _parse(entry, catalog):
     inputs = _pins(entry.get("inputs"))
     outputs = _pins(entry.get("outputs", {}))
     inouts = _pins(entry.get("inouts", {}))
-    _require(inputs and not inputs.keys() & outputs.keys(), "missing or conflicting vendor inputs")
+    # Read-only status blocks and diagnostic procedures may only publish
+    # outputs. An empty declaration still cannot identify an invocation.
+    _require((inputs or (kind != "function" and outputs)) and not inputs.keys() & outputs.keys(),
+             "missing or conflicting vendor inputs")
     _require(inouts.items() <= inputs.items(), "inouts must be an identically typed subset of inputs")
     if "input_order" in entry:
         order = entry["input_order"]

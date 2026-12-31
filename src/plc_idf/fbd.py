@@ -71,13 +71,18 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--flow", action="store_true", help="lower structured ST through checked LD networks")
+    parser.add_argument("--vendor", type=Path, help="explicit PLC-IDF vendor signature catalog")
     args = parser.parse_args()
     source = args.source.read_text(encoding="utf-8-sig")
     if args.flow:
         from .plcopen_ld import export_plcopen
         from .fbd_flow import from_ld
-        xml = from_ld(export_plcopen(source)["xml"])
+        from .plcopen_vendor import load_vendor, vendor_scope
+        with vendor_scope(load_vendor(args.vendor) if args.vendor else None):
+            xml = from_ld(export_plcopen(source)["xml"])
     else:
+        if args.vendor:
+            parser.error("--vendor requires --flow")
         xml = export_fbd(source)
     with args.destination.open("x", encoding="utf-8") as stream:
         stream.write(xml)

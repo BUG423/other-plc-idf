@@ -1,7 +1,7 @@
 """Easy521 project watch catalog and optional, local AutoShop symbol bindings.
 
 The CSV supplies opaque operands, never guessed from terminal numbers. A local
-JSON file selects exact symbols. Reads return process images, not feedback.
+JSON file selects exact symbols or a local CSV supplies exact X/Y names. Reads return process images, not feedback.
 Only the two joint v2 FB declarations are parsed, including zero-based arrays.
 """
 import json
@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "application/variants/open_linux/bess_joint_pq"
-FORMATS = {"BOOL": "B", "INT": "h", "WORD": "H", "DINT": "i", "REAL": "f"}
+FORMATS = {"BYTE": "B", "SINT": "b", "USINT": "B", "UINT": "H", "DWORD": "I", "UDINT": "I", "BOOL": "B", "INT": "h", "WORD": "H", "DINT": "i", "REAL": "f"}
 BASE = {f"{side}{i}": "BOOL" for side in "XY" for i in range(8)}
 
 
@@ -52,23 +52,75 @@ ALIASES = {
 }
 
 
-def bindings(directory):
-    """Load optional local points.json and matching UTF-16 export. No USB access."""
+def _unique(fields):
+    data = dict(fields)
+    if len(data) != len(fields):
+        raise ValueError("硬件点位配置存在重复名称")
+    return data
+
+
+def load_map(directory):
+    """Read local symbol bindings and display metadata, without USB access.
+
+    A points.json file is an explicit allowlist. Without it only exact X/Y
+    base names in the local export qualify. Engineering units and linear
+    conversion are supplied by the site, never inferred from ADC width.
+    """
     config = directory / "points.json"
-    if not config.exists():
-        return {}
+    csv = directory / "VarNameAndAddr.csv"
+    if not config.exists() and not csv.exists():
+        return {}, {}
     from tools.inspect_vendor_variables import parse_address_csv
-    symbols = parse_address_csv((directory / "VarNameAndAddr.csv").read_bytes())
-    result = {}
-    for label, (symbol, kind) in json.loads(config.read_text("utf8")).items():
+    symbols = parse_address_csv(csv.read_bytes())
+    if config.exists():
+        spec = json.loads(config.read_text("utf-8-sig"), object_pairs_hook=_unique)
+    else:
+        spec = {k: [k,"BOOL"] for k in BASE if k.casefold() in symbols}
+    if not isinstance(spec, dict):
+        raise ValueError("points.json 需要点位对象")
+    result, metadata = {}, {}
+    for label, item in spec.items():
         if label not in BASE and not re.fullmatch(r"(?:S\d+\.)?(?:AI|AO|DI|DO)\d+", label):
             raise ValueError("未知硬件点 " + label)
+        if isinstance(item, list) and len(item)==2:
+            item = {"symbol": item[0], "type": item[1]}
+        allowed = {"symbol","type","description","unit","gain","offset"}
+        if not isinstance(item,dict) or item.keys()-allowed:
+            raise ValueError("点位字段不合法 " + label)
+        symbol, kind = item.get("symbol"), item.get("type")
+        if not isinstance(symbol,str) or symbol.casefold() not in symbols:
+            raise ValueError("导出表缺少对应符号 " + label)
+        if not isinstance(kind,str) or kind not in FORMATS:
+            raise ValueError("不支持的类型 " + label)
         row = symbols[symbol.casefold()]
         width = 1 if kind == "BOOL" else struct.calcsize("<"+FORMATS[kind])*8
         digital = label in BASE or label.split(".")[-1].startswith(("DI", "DO"))
         if digital != (kind == "BOOL") or row["width_bits"] != width:
             raise ValueError("点位类型或位宽不符 " + label)
+        gain, offset = item.get("gain",1), item.get("offset",0)
+        if (any(type(v) not in (float,int) or not math.isfinite(v) for v in (gain,offset))
+                or gain == 0 or (digital and {"gain","offset","unit"} & item.keys())):
+            raise ValueError("点位换算配置不合法 " + label)
+        if any(not isinstance(item.get(k,""),str) for k in ("description","unit")):
+            raise ValueError("点位说明或单位不合法 " + label)
         result[label] = (row["address"], width, kind)
+        metadata[label] = {**item, "symbol":row["name"], "address":f"0x{row['address']:08X}"}
+    return result, metadata
+
+
+def bindings(directory):
+    """Return only validated read selectors from the local directory."""
+    return load_map(directory)[0]
+
+
+def source_lines():
+    """Expose only public joint FB source lines, never a user-specified path."""
+    result = {}
+    for name in ("main.st","safety.st"):
+        text = (SOURCE/name).read_text("utf8")
+        fb = re.search(r"(?m)^FUNCTION_BLOCK\s+(\w+)",text)
+        lines = text[:text.index("END_FUNCTION_BLOCK",fb.end())].splitlines()
+        result[fb[1]] = lines + ["END_FUNCTION_BLOCK"]
     return result
 
 
@@ -79,7 +131,7 @@ def request(point, sequence):
     return struct.pack("<HBBHHBBIII", 22, 1, 3, sequence, 0, 1, 0, 1, address, bits)
 
 
-def read_points(channel, mapping, deadline):
+def read_points(channel, mapping, deadline, *, errors=None):
     """Read configured points by monotonic deadline. Reject torn or foreign replies."""
     values = dict.fromkeys(BASE)
     for label, point in mapping.items():
@@ -89,6 +141,13 @@ def read_points(channel, mapping, deadline):
         kind = point[2]
         size = 22 + struct.calcsize("<"+FORMATS[kind])
         reply = channel._read_reply(req, maximum=size, deadline=deadline)
+        # Only a complete, correlated selector 3/op 15 error can be
+        # isolated. A malformed frame invalidates the entire observation.
+        if (errors is not None and len(reply)==14 and reply[:10] ==
+                struct.pack("<H",14)+req[2:8]+b"\x0f"+req[9:10]):
+            errors[label] = f"设备拒绝 0x{int.from_bytes(reply[10:], 'little'):08X}"
+            values[label] = None
+            continue
         if len(reply) != size or reply[:22] != struct.pack("<H", size)+req[2:8]+b"\x02"+req[9:]:
             raise ValueError("点位回复不匹配 " + label)
         value = struct.unpack("<"+FORMATS[kind], reply[22:])[0]
@@ -111,6 +170,9 @@ def enrich(sample, mapping):
         if trace and trace["generation"] == values["GENERATION"]:
             st.update(trace["values"])
     sample["st"] = st
+    sample["st_origin"] = ("snapshot" if values["CONTEXT_MATCHED"] and trace
+                           and trace["generation"] == values["GENERATION"] else
+                           "aliases" if values["CONTEXT_MATCHED"] else "unavailable")
     sample["types"].update(ST, **BASE)
     sample["types"].update({k: v[2] for k, v in mapping.items()})
     return sample
