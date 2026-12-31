@@ -46,8 +46,15 @@ def _sha(source):
 class _Editor(_Controls):
     """Retain token boundaries while reusing the watch expression grammar."""
 
+    # Large function blocks are edited one POU at a time. Keep the smaller
+    # per-sample watch budget independent of offline graph construction.
+    expression_depth = 72
+    expression_tokens = 512
+
     def __init__(self, source):
         super().__init__(source)
+        if "PROGRAM" in self.words and "END_PROGRAM" in self.words:
+            self.network_limit = 512
         self.readonly = set()
         self.body = 0
         self.scopes = []
@@ -128,7 +135,7 @@ class _Editor(_Controls):
                 # retain the entire CASE, never infer the preceding arm.
                 break
             start, index = self.at, len(self.networks)
-            _require(index < 128)
+            _require(index < self.network_limit)
             self.scope_sizes[scope] += 1
             if self.peek() in _CONTROLS:
                 warnings, budget = len(self.warnings), self.budget

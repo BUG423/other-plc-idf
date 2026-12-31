@@ -32,10 +32,10 @@ def _source(text):
 
 
 def _convert(xml, **options):
-    from .ladder_import import parse_ld
+    from .fbd_flow import import_graph
     if not isinstance(xml, str) or len(xml.encode()) > MAX_XML:
         raise ValueError("PLCopen XML 文件不能超过 4 MiB")
-    result = parse_ld(xml, **options)
+    result = import_graph(xml, **options)
     _source(result["source"])
     return result
 
@@ -296,7 +296,7 @@ class Document:
             self.running.release()
 
     @_with_catalog
-    def compare(self, text, revision, *, roundtrip=False, structured=False):
+    def compare(self, text, revision, *, roundtrip=False, structured=False, fbd=False):
         """Compare every declared I/O on two fresh, isolated scenario runs.
 
         Compare the saved revision to a draft, or the draft to ST imported
@@ -310,6 +310,12 @@ class Document:
         baseline = text if roundtrip else original["source"]
         if roundtrip and structured:
             text = _structured_source(_structured_text(text))
+        elif roundtrip and fbd:
+            exchange = self._exchange(text)
+            if "fbd" not in exchange:
+                raise ValueError(exchange["fbd_error"])
+            text = _convert(exchange["fbd"], program_name="MAIN",
+                            cycle_ms=self.manifest["task"]["cycle_ms"])["source"]
         elif roundtrip:
             from .ladder_import import import_ld
             text = import_ld(self.export_xml(text), program_name="MAIN",
@@ -326,7 +332,7 @@ class Document:
         for key in ("jumps_translated", "tail_calls_translated", "recurrences_translated"):
             if any(changes.get(key) for _, changes in portable):
                 result[key] = True
-        result["format"] = ("structured" if structured else "plcopen") if roundtrip else "draft"
+        result["format"] = ("structured" if structured else "fbd" if fbd else "plcopen") if roundtrip else "draft"
         return result
 
     @_with_catalog
@@ -344,7 +350,12 @@ class Document:
         if self.manifest["schema_version"] == 2:
             signals = self.manifest.get("signals", vr.LEGACY_SIGNALS)
         result = export_plcopen(text, signals=signals)
-        return {"xml": result["xml"], **{key: result["model"][key]
+        from .fbd_flow import from_ld
+        try:
+            extra = {"fbd": from_ld(result["xml"])}
+        except ValueError as exc:
+            extra = {"fbd_error": str(exc)}
+        return {"xml": result["xml"], **extra, **{key: result["model"][key]
                 for key in ("recursive_functions", "explicit_jumps", "vendor_catalog_sha256",
                             "vendor_execution_verified") if result["model"].get(key) is not None}}
 
@@ -385,7 +396,7 @@ class Document:
             if self.backend is None:
                 raise ValueError("请使用 dev --verify 打开本机回放后再对比场景。")
             return self.compare(source, body.get("revision"), roundtrip=body.get("roundtrip") is True,
-                                structured=body.get("format") == "structured")
+                                structured=body.get("format") == "structured", fbd=body.get("format") == "fbd")
         unit = body.get("unit", "")
         if not isinstance(unit, str):
             raise ValueError("无效的程序单元")

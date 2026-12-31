@@ -20,6 +20,8 @@ function createEditor() {
   // revision until the matching import and analysis have both succeeded.
   const xml=$("xmlDraft");
   let xmlSource=null, lastXml="", xmlError=null, xmlPending=false, xmlRequest=0, xmlDebounce;
+  const fbd=$("fbdView"), canvas=$("fbdCanvas");
+  let fbdText="", fbdSource=null;
   const prefix=()=>unit?unit+".":"";
   const row=()=>model?.networks[active], atom=()=>row()?.paths[path]?.[contactIndex];
   const synced=()=>!xmlPending && model && parsed===input.value;
@@ -65,7 +67,7 @@ function createEditor() {
     const status=$("syncState");
     const failed=xmlError===input.value, complete=synced() && xmlSource===parsed;
     const label=xmlPending?(failed?"XML 待修正":"正在读取 XML"):!synced()?"正在解析 ST":
-      failed?"XML 未同步":complete?"ST · LD · XML 已同步":"正在生成 XML";
+      failed?"XML 未同步":complete?(fbdSource===parsed?"ST · LD · FBD · XML 已同步":"ST · LD · XML 已同步"):"正在生成 XML";
     if (status.textContent!==label) status.textContent=label;
     status.className=failed?"warn":complete?"synced":"";
     status.title=failed?$("xmlMode").title:complete?"同一份草稿 · 未验证编译及设备执行":label;
@@ -79,13 +81,18 @@ function createEditor() {
     $("portable").hidden=!(xmlSource===parsed && $("unitInfo").dataset.recursive)
       && (!!unit || !model?.networks.some(n=>n.kind==="label"));
     $("portable").disabled=locked || !synced();
+    $("fbdMode").disabled=locked || !complete || fbdSource!==parsed;
+    $("fbdOut").disabled=$("fbdMode").disabled;
+    canvas.inert=$("fbdMode").disabled;
     $("stMode").disabled=locked || xmlPending;
     $("xmlMode").disabled=locked || !synced();
     $("xmlMode").classList.toggle("exchangeFailed",!xmlPending && synced() && xmlError===input.value);
     $("xmlReset").hidden=!xmlPending;
     xml.readOnly=locked || (!xmlPending && xmlSource!==input.value);
     $("compare").disabled=locked || busy || !revision || !synced();
-    $("compare").textContent=changed()?"对比已保存版":"校验 LD 往返";
+    const kind=$("ldFormat").value==="fbd"?"FBD":"LD";
+    $("xmlout").textContent="导出 "+kind;
+    $("compare").textContent=changed()?"对比已保存版":"校验 "+kind+" 往返";
     $("compare").title=changed()?"逐扫描对比已保存 ST 与当前草稿的接口值":"将 ST 按所选梯形图格式导出并重新导入，逐扫描对比两份程序的接口值";
     $("xmlout").disabled=locked || !synced();
     $("ldFormat").disabled=locked || busy;
@@ -226,6 +233,7 @@ function createEditor() {
     $("studio").hidden=!visible;
     if (!visible) {binding();return;}
     watchLine();
+    watchFbd();
     if (dragging) return;
     state();
     if (!synced()) {
@@ -287,8 +295,132 @@ function createEditor() {
     if (select!==null) toSource(); else fromCursor();
     if (model.warnings.length) note(model.warnings.slice(0,2).join(" "),true);
     if (xmlSource!==input.value) refreshXml();
+    else if (!fbd.hidden && fbdSource===parsed) {
+      const selectedName=model.units.find(u=>u.id===unit)?.name;
+      const option=Array.from($("fbdPou").options).find(o=>o.value.toUpperCase()===selectedName?.toUpperCase());
+      if (option && model.units.some(u=>u.name.toUpperCase()===$("fbdPou").value.toUpperCase()))
+        $("fbdPou").value=option.value;
+      drawFbd();
+    }
   }
+  // Work on a detached XML document. The import/analysis gate owns the
+  // revision and undo stack, so a rejected graph never changes saved ST.
+  function setFbd(result,source) {
+    fbdText=result.fbd||"";
+    fbdSource=fbdText?source:null;
+    $("fbdMode").title=result.fbd_error||"编辑 PLCopen 功能块图";
+    if (!fbd.hidden) {
+      if (fbdText) drawFbd(); else language(false);
+    }
+  }
+  $("fbdMode").onclick=()=>{
+    language(false);
+    $("stWrap").hidden=true;fbd.hidden=false;
+    $("stMode").setAttribute("aria-pressed","false");
+    $("fbdMode").setAttribute("aria-pressed","true");
+    $("filename").textContent="功能块图";
+    const current=model.units.find(u=>u.id===unit);
+    $("fbdPou").replaceChildren(new Option(current?.name||"MAIN"));
+    drawFbd();
+  };
+  $("fbdOut").onclick=()=>download(fbdText,"program.fbd.xml","application/xml");
+  $("fbdPou").onchange=()=>{
+    const target=model.units.find(u=>u.name.toUpperCase()===$("fbdPou").value.toUpperCase());
+    if (target) switchUnit(target.id,true);
+    drawFbd();
+  };
+  function watchFbd() {
+    if (fbd.hidden) return;
+    const bound=same() && healthy() && fbdSource===parsed;
+    for (const badge of canvas.querySelectorAll("[data-reading]")) {
+      const key=badge.dataset.reading, v=bound?value(key):null;
+      badge.textContent=known(v)?text(v,key):"—";
+      badge.className="value "+tone(v);
+    }
+  }
+  function drawFbd() {
+    const doc=new DOMParser().parseFromString(fbdText,"application/xml");
+    const pick=$("fbdPou"), previous=pick.value;
+    const pous=Array.from(doc.getElementsByTagNameNS("*","pou"));
+    pick.replaceChildren(...pous.map(p=>new Option(p.getAttribute("name"))));
+    if (pous.some(p=>p.getAttribute("name")===previous)) pick.value=previous;
+    const body=pous[pick.selectedIndex]?.getElementsByTagNameNS("*","FBD")[0];
+    const selectedUnit=model.units.find(u=>u.id===unit);
+    const current=selectedUnit?.name.toUpperCase()===pick.value.toUpperCase()?selectedUnit:null;
+    if (!body) return canvas.replaceChildren();
+    const sheet=document.createElement("div"), links=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    sheet.className="fbdSheet";sheet.append(links);
+    const nodes=new Map(Array.from(body.children,n=>[n.getAttribute("localId"),n]));
+    const attr=(n,k)=>n.getAttribute(k)||"";
+    const text=n=>n.querySelector("expression")?.textContent||attr(n,"typeName")||attr(n,"label")||attr(n,"name")||n.localName;
+    const commit=()=>{
+      if (!synced() || locked || input.value!==fbdSource) return;
+      xml.value=new XMLSerializer().serializeToString(doc);
+      xml.oninput();
+    };
+    let w=0,h=0;
+    for (const [id,n] of nodes) {
+      const pos=n.querySelector("position"), x=Number(attr(pos,"x")), y=Number(attr(pos,"y"));
+      const width=Number(attr(n,"width")),height=Number(attr(n,"height"));
+      w=Math.max(w,x+width+25); h=Math.max(h,y+height+25);
+      const box=document.createElement("div"), title=document.createElement("button");
+      box.className="fbdBox "+n.localName;
+      Object.assign(box.style,{left:x+"px",top:y+"px",width:width+"px",height:height+"px"});
+      title.textContent=(attr(n,"negated")==="true"?"¬ ":"")+text(n);
+      title.title="#"+id+" "+n.localName+" "+attr(n,"instanceName");
+      const expr=n.querySelector("expression");
+      const field=["typeName","label","name"].find(a=>n.hasAttribute(a));
+      title.disabled=!expr&&!field;
+      title.onclick=()=>{
+        const value=prompt("修改 "+n.localName+" #"+id,text(n))?.trim();
+        if (!value || value===text(n)) return;
+        if (expr) expr.textContent=value; else n.setAttribute(field,value);
+        commit();
+      };
+      box.append(title);
+      for(const pin of n.querySelectorAll("variable")) {
+        const rel=pin.querySelector("relPosition");
+        if (!rel) continue;
+        const b=document.createElement("button"), wire=pin.querySelector("connection");
+        b.className=wire?"feed":"sink";b.textContent=attr(pin,"formalParameter");
+        b.style.top=(Number(attr(rel,"y"))-10)+"px";b.disabled=!wire;
+        if (wire) {
+          const ref=attr(wire,"refLocalId"), old=ref+"."+attr(wire,"formalParameter");
+          b.title="来自 #"+old+" · 点击改接";
+          b.onclick=()=>{
+            const val=prompt("来源节点编号及输出引脚，例如 4.OUT 或 3",old.replace(/\.$/,""))?.trim();
+            if (!val) return;
+            const match=/^(\d+)(?:\.([A-Za-z_]\w*))?$/.exec(val);
+            if (!match || !nodes.has(match[1])) return note("找不到该来源节点",true);
+            wire.setAttribute("refLocalId",match[1]);
+            if (match[2]) wire.setAttribute("formalParameter",match[2]); else wire.removeAttribute("formalParameter");
+            commit();
+          };
+        }
+        box.append(b);
+      }
+      for (const conn of n.querySelectorAll("connection")) {
+        const line=document.createElementNS(links.namespaceURI,"polyline");
+        line.setAttribute("points",Array.from(conn.children,p=>attr(p,"x")+","+attr(p,"y")).join(" "));
+        links.append(line);
+      }
+      const number=document.createElement("small");number.textContent="#"+id;
+      if (expr && current && current.kind!=="function" &&
+          /^[a-z_]\w*(?:\.\w+|\[\d+\])*$/i.test(expr.textContent)) {
+        const badge=document.createElement("small");
+        badge.dataset.reading=current.prefix+expr.textContent.toUpperCase();
+        badge.title="匹配程序的扫描末值";
+        box.append(badge);
+      }
+      box.append(number);sheet.append(box);
+    }
+    sheet.style.width=w+"px";sheet.style.height=h+"px";
+    canvas.replaceChildren(sheet);watchFbd();
+  }
+
   function language(useXML) {
+    fbd.hidden=true;
+    $("fbdMode").setAttribute("aria-pressed","false");
     xml.hidden=!useXML; $("stWrap").hidden=useXML;
     $("xmlMode").setAttribute("aria-pressed",String(useXML));
     $("stMode").setAttribute("aria-pressed",String(!useXML));
@@ -304,7 +436,7 @@ function createEditor() {
     try {
       const result=await call("export_ld",{source,format:"plcopen"});
       if (id!==xmlRequest || input.value!==source) return;
-      xml.value=lastXml=result.xml; xmlSource=source;
+      xml.value=lastXml=result.xml; xmlSource=source; setFbd(result,source);
       $("xmlMode").title="PLCopen LD 已同步 · 修改 XML 将重建 ST 和梯形图";
       showRecursion(result);
       state();
@@ -357,13 +489,20 @@ function createEditor() {
         if (input.value!==answer.source) remember(input.value);
         if (!answer.model.networks.length && answer.model.warnings.length)
           throw Error(answer.model.warnings[0]);
+        const exchange=await call("export_ld",{source:answer.source,format:"plcopen"});
+        if (id!==xmlRequest) return;
+        const fromFbd=!fbd.hidden || new DOMParser().parseFromString(xml.value,"application/xml").getElementsByTagNameNS("*","FBD").length>0;
+        if (fromFbd && !exchange.fbd) throw Error(exchange.fbd_error || "无法回读 FBD");
+        if (fromFbd) xml.value=exchange.xml;
         xmlPending=false; xmlSource=answer.source;lastXml=xml.value;
+        setFbd(exchange,answer.source);
         $("xmlMode").title="PLCopen LD 已同步";
         showRecursion(result);
         draft(answer.source,answer,active);
         note("已从 XML 更新 ST 草稿与梯形图 · 未写入工程。");
       } catch(e) {
         if (id===xmlRequest) {
+          if (!fbd.hidden) language(true);
           xmlError=input.value;$("xmlMode").title=e.message;
           problem(e);state();
         }
@@ -418,7 +557,7 @@ function createEditor() {
       if (v!==version) return;
       if (answer.xml) {
         ++xmlRequest;xmlError=null;xmlSource=answer.source;
-        xml.value=lastXml=answer.xml;showRecursion(answer);
+        xml.value=lastXml=answer.xml;setFbd(answer,answer.source);showRecursion(answer);
         $("xmlMode").title="PLCopen LD 已同步";
       }
       remember(input.value); draft(answer.source,answer,where);
@@ -808,6 +947,7 @@ function createEditor() {
     a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
   }
   $("download").onclick=()=>download(input.value,data.editor.name,"text/plain;charset=utf-8");
+  $("ldFormat").onchange=state;
   $("xmlout").onclick=async ()=>{
     const source=input.value,format=$("ldFormat").value;
     try {
@@ -815,7 +955,11 @@ function createEditor() {
         {xml:xml.value}:await call("export_ld",{source,format});
       if (input.value!==source) return note("草稿已改变，请重新导出。",true);
       const base=data.editor.name.replace(/\.st$/i,"");
-      if (format==="structured") {
+      if (format==="fbd") {
+        if (!result.fbd) throw Error(result.fbd_error || "FBD 无法导出");
+        download(result.fbd,base+".fbd.xml","application/xml;charset=utf-8");
+        note("已导出 PLCopen FBD · 连接已回读");
+      } else if (format==="structured") {
         download(result.graph,base+".ld.json","application/json;charset=utf-8");
         note("已导出 PLC-IDF 结构化梯形图 · 重建 ST 与草稿一致 · 未执行程序");
       } else {
@@ -831,7 +975,7 @@ function createEditor() {
       const report=await call("compare",{source,revision,roundtrip,format});
       if (input.value!==source || base!==revision) return note("草稿或已保存版已变化，未采用旧版对比结果。",true);
       const f=report.first;
-      const title=(roundtrip?format==="structured"?"ST → 结构化 LD → ST":"ST → PLCopen LD → ST":"已保存版 → 草稿")+
+      const title=(roundtrip?format==="structured"?"ST → 结构化 LD → ST":format==="fbd"?"ST → FBD → ST":"ST → PLCopen LD → ST":"已保存版 → 草稿")+
         " · "+report.scans+" 次扫描 · "+report.interfaces+" 个接口";
       const failed=report.runs.some(run=>run.summary.failed);
       const detail=f?"首处差异 "+f.scenario+"  #"+f.scan+"  "+f.elapsed_ms+" ms  "+f.signal+

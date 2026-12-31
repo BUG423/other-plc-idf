@@ -70,7 +70,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("destination", type=Path)
+    parser.add_argument("--flow", action="store_true", help="lower structured ST through checked LD networks")
     args = parser.parse_args()
-    xml = export_fbd(args.source.read_text(encoding="utf-8-sig"))
+    source = args.source.read_text(encoding="utf-8-sig")
+    if args.flow:
+        from .plcopen_ld import export_plcopen
+        from .fbd_flow import from_ld
+        xml = from_ld(export_plcopen(source)["xml"])
+    else:
+        xml = export_fbd(source)
     with args.destination.open("x", encoding="utf-8") as stream:
         stream.write(xml)

@@ -137,12 +137,18 @@ int main(int argc,char**argv) {
 }
 '''
 
-@pytest.fixture(scope='module')
-def actual_joint_main(tmp_path_factory):
+@pytest.fixture(scope='module', params=['original', 'fbd'])
+def actual_joint_main(tmp_path_factory, request):
     matiec=Path.home()/'.cache/plcidf/matiec';cc=shutil.which('cc')
     if not cc or not (matiec/'bin/iec2c').is_file():pytest.skip('existing host compiler and MatIEC required')
     path=tmp_path_factory.mktemp('joint-native-main');generated=path/'generated';generated.mkdir()
     source=path/'combined.st';source.write_bytes((ROOT/'application/variants/open_linux/bess_joint_pq/safety.st').read_bytes()+b'\n'+(ROOT/'application/variants/open_linux/bess_joint_pq/main.st').read_bytes())
+    if request.param == 'fbd':
+        # Feed both reconstructed FBs to the same C adapter and network harness.
+        from plc_idf.fbd_flow import from_ld, import_graph
+        from plc_idf.plcopen_ld import export_plcopen
+        graph = from_ld(export_plcopen(source.read_text())['xml'])
+        source.write_text(import_graph(graph)['source'])
     p=subprocess.run([str(matiec/'bin/iec2c'),'-I',str(matiec/'lib'),'-T',str(generated),str(source)],text=True,capture_output=True,timeout=30);assert p.returncode==0,p.stderr
     h=path/'harness.c';h.write_text(HARNESS);bins={}
     for mode in ('single','continuous','target-one','model','trace'):

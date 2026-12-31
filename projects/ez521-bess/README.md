@@ -18,6 +18,21 @@ Expand-Archive .\EZ521-Windows.zip -DestinationPath .\build\demo
 .\build\demo\EZ521-Windows\START.cmd
 ```
 
+## 编辑与导出控制图
+
+在已安装 PLC-IDF 的仓库根目录运行 `plcidf -C projects/ez521-bess edit`。选择 CANDIDATE 实例查看优化功能块，切换 FBD 以编辑节点。工程入口 main.st 单独定义优化器及离线 MAIN。现场 C 适配器按顺序调用优化和安全功能块，实际通信及调度代码不在 ST 图中。
+
+在工程目录使用以下命令导出两个功能块。仅供离线审查，保留原文件，避免用合并的回读文件覆盖 main.st。第一个命令要求已安装含当前仓库改动的 SDK。
+
+```bash
+python -c "from pathlib import Path; p=Path('application/variants/open_linux/bess_joint_pq'); Path('build').mkdir(exist_ok=True); Path('build/joint.st').write_bytes((p/'safety.st').read_bytes()+b'\n'+(p/'main.st').read_bytes())"
+python -m plc_idf.fbd --flow build/joint.st build/joint.fbd.xml
+plcidf ladder import build/joint.fbd.xml --output build/returned.st
+plcidf ladder export build/returned.st --plcopen --output-dir build/joint-ld
+```
+
+图形编辑与 Type-C 只读调试独立运行。Windows 离线调试包只提供真机观察，不包含 SDK 编辑器。端子符号表和运行版变量发布要求见[调试说明](demo/DEBUG.md)。
+
 ## 工程入口
 
 - [控制器](application/variants/open_linux/bess_joint_pq/main.st)和 [SOC 保护](application/variants/open_linux/bess_joint_pq/safety.st)由 [PLC 应用主循环](tools/bess_native_joint_client_main.c)调用。

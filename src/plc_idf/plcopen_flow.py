@@ -68,7 +68,7 @@ class Term:
 
 class _Tree(_Model):
     def parse(self, minimum=1, depth=0):
-        _require(depth <= 32, "LD expression depth exceeded")
+        _require(depth <= 72, "LD expression depth exceeded")
         token = self.take()
         if token == "(":
             term = self.parse(depth=depth+1)

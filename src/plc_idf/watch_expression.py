@@ -147,6 +147,9 @@ def _function_kind(name, args):
 class _Expressions:
     """Mixin for the shared source tokenizer and type namespace in _Model."""
 
+    expression_depth = 32
+    expression_tokens = 256
+
     def _call_expression(self, name, start, depth):
         _require(name not in self.types and name not in self.user_functions and name not in self.block_pins)
         self.take("(")
@@ -213,14 +216,15 @@ class _Expressions:
         return _Term(kind, unobserved=dynamic)
 
     def _expression(self, minimum, depth):
-        _require(depth <= 32)
+        # Graph import makes the association of long OR/AND chains explicit.
+        _require(depth <= self.expression_depth)
         start = self.at
         left = self._atom(start, depth)
         while (priority := _PRECEDENCE.get(self.peek(), 0)) >= minimum:
             middle = self.at
             op = self.take()
             right = self._expression(priority + 1, depth + 1)
-            _require(self.at - start <= 256)
+            _require(self.at - start <= self.expression_tokens)
             uncertain = left.unobserved or right.unobserved
             if priority <= 3:
                 if left.kind in _BITS:

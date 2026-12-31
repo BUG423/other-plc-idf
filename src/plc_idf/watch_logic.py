@@ -111,6 +111,8 @@ def _independent_writes(names):
 
 
 class _Model(_Expressions):
+    network_limit = 128
+
     def __init__(self, source, *, dynamic=True):
         self.source = source
         self.code = structural_st_text(source)
@@ -560,7 +562,7 @@ class _Model(_Expressions):
             rung["dynamic_target"] = True
         self.networks.append(dict(rung, line=line, target=target,
                                   text=self.span(start, self.at, original=True)))
-        _require(len(self.networks) <= 128)
+        _require(len(self.networks) <= self.network_limit)
 
     def statements(self, guard=_ALWAYS, depth=0, entry=None):
         _require(depth <= 16)

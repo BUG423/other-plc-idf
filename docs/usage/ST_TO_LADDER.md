@@ -132,7 +132,7 @@ python -m pytest src/plc_idf/tests/test_ladder.py src/plc_idf/tests/test_ladder_
 
 [CODESYS 的 LD/FBD 说明](https://content.helpme-codesys.com/en/CODESYS%20LD%20FBD/_ldfbd_start_page.html) 将触点/线圈式 LD 和功能块语言的能力分开说明；其 [ST Block](https://content.helpme-codesys.com/en/CODESYS%20Ladder/_ld_cmd_insert_structuredtextblock.html) 是在梯形图中包含 ST 的具体厂商功能，不能外推成所有 PLC 的兼容保证。本 SDK 不复制或附带需额外许可的标准 XSD。
 
-## 从同一份布尔 ST 导出 FBD 功能块图
+## 从 ST 导出和回读 FBD 功能块图
 
 FBD 用运算块和引脚连线表示数据流，LD 用触点和线圈表示网络。两种导出共用布尔表达式树。以下命令在仓库根目录、已安装开发环境下运行，输出路径必须尚不存在。
 
@@ -140,4 +140,12 @@ FBD 用运算块和引脚连线表示数据流，LD 用触点和线圈表示网�
 python -m plc_idf.fbd examples/open_linux/boolean_ladder/main.st program.fbd.xml
 ```
 
-当前支持无反馈的 BOOL 赋值、常量和 AND、OR、NOT。XML 使用 PLCopen TC6 2.01。布尔示例通过本地 XSD 验证。未验证厂商导入，不支持 FBD 回导。EZ521 联合优化的数组和循环尚无法完整导出。建议保留两个 ST 功能块的实现，在上层图中显式连接测量、优化、安全和提交，按调用顺序传递使能和有效标志。此方案仍待实现。
+默认模式支持无反馈的 BOOL 赋值、常量和 AND、OR、NOT。带分支、循环、数组和多个程序单元的项目请使用有序网络模式。
+
+```bash
+python -m plc_idf.fbd --flow examples/open_linux/structured/main.st structured.fbd.xml
+plcidf ladder import structured.fbd.xml --output returned.st
+plcidf ladder export returned.st --plcopen --output-dir returned-ld
+```
+
+有序模式在导出时比较 LD 与 FBD 回读得到的 ST。仅在两者一致时交付 FBD。示例通过本地 TC6 2.01 XSD 校验。图形转换的输入范围和在线值来源见[四视图编辑](PLCOPEN_FLOW.md)。未验证厂商软件导入。

@@ -170,3 +170,19 @@ body[data-binding="different"] #signalTitle {color:#844200}
 #xmlDraft {min-height:0; width:100%; flex:1; resize:none; padding:10px 12px; background:#fcfdff; color:#103f64; border:0; font:13px/var(--line) var(--mono); tab-size:2}
 #xmlReset {color:var(--warn)}
 #stside:has(#xmlDraft:not([hidden])) :is(#linewatch,#position) {display:none}
+#fbdView:not([hidden]) {display:flex;flex-direction:column;min-height:0;flex:1}
+.fbdTools {display:flex;gap:10px;align-items:center;padding:8px;color:#486480;font-size:12px}
+#fbdCanvas {overflow:auto;flex:1;background:radial-gradient(#d8e3ef 1px,transparent 1px) 0 0/16px 16px}
+.fbdSheet {position:relative}
+.fbdSheet svg {width:100%;height:100%;fill:none;stroke:#557c9c;stroke-width:1.6}
+.fbdBox {position:absolute;box-sizing:border-box;border:1px solid #7a98b2;border-radius:5px;background:white}
+.fbdBox.block {background:#e9f4ff;border-color:#3486ba}
+.fbdBox.outVariable {background:#e0f6ee}
+.fbdBox small {position:absolute;top:-15px;left:0;color:#54738b;font:11px var(--mono)}
+#studio .fbdBox button {display:block;width:100%;height:28px;padding:1px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#153956;background:transparent;border:0;font:600 12px var(--mono)}
+#studio .fbdBox button:is(.feed,.sink) {position:absolute;width:48%;font-size:11px;height:19px}
+#studio .fbdBox button.feed {left:0;text-align:left;color:#075ea8}
+#studio .fbdBox button.sink {right:0;text-align:right;opacity:1}
+#studio .fbdBox button:enabled:hover {background:#cee8ff}
+#stside:has(#fbdView:not([hidden])) :is(#linewatch,#position) {display:none}
+.fbdBox small[data-reading] {left:auto;right:0;padding:0 4px;max-width:80%;overflow:hidden}

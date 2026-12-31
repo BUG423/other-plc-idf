@@ -3,9 +3,10 @@
     <button id="undo" title="撤销 ⌘/Ctrl Z" aria-label="撤销"><svg viewBox="0 0 24 24"><path d="m9 5-6 6 6 6M3 11h10q8 0 8 8"/></svg></button>
     <button id="redo" title="重做 ⌘/Ctrl Shift Z" aria-label="重做"><svg viewBox="0 0 24 24"><path d="m15 5 6 6-6 6m6-6H11q-8 0-8 8"/></svg></button>
     <i></i>
-    <button id="import">导入 LD</button><input id="xml" type="file" accept=".xml,.xmlplcopen,.json" hidden>
+    <button id="import">导入图</button><input id="xml" type="file" accept=".xml,.xmlplcopen,.json" hidden>
     <select id="ldFormat" aria-label="梯形图导出和往返格式" title="选择导出和往返校验格式">
-      <option value="plcopen">PLCopen XML</option>
+      <option value="plcopen">PLCopen LD</option>
+      <option value="fbd">PLCopen FBD</option>
       <option value="structured">结构化 LD · JSON</option>
     </select>
     <button id="xmlout" title="将当前 ST 草稿导出为所选格式">导出 LD</button>
@@ -21,9 +22,13 @@
   <div id="panes">
     <div id="stside">
       <div class="panehead">
-        <div class="languages"><button id="stMode" aria-pressed="true">ST</button><button id="xmlMode" aria-pressed="false" title="编辑 PLCopen XML，自动重建 ST 和 LD。保存时写 ST，布局和注释可能变化。">XML</button></div>
+        <div class="languages"><button id="stMode" aria-pressed="true">ST</button><button id="fbdMode" aria-pressed="false" disabled>FBD</button><button id="xmlMode" aria-pressed="false" title="编辑 PLCopen XML，自动重建 ST 和 LD。保存时写 ST，布局和注释可能变化。">XML</button></div>
         <strong id="filename"></strong><span id="syncState" role="status"></span><span class="spacer"></span><span id="position"></span>
         <button id="xmlReset" hidden>放弃本次 XML 修改</button>
+      </div>
+      <div id="fbdView" hidden>
+        <div class="fbdTools"><select id="fbdPou" aria-label="FBD 程序单元"></select><button id="fbdOut">导出 FBD</button><span>点击节点编辑 · 引脚可改接</span></div>
+        <div id="fbdCanvas"></div>
       </div>
       <textarea id="xmlDraft" aria-label="编辑 PLCopen XML" wrap="off" spellcheck="false" autocomplete="off" hidden></textarea>
       <div id="stWrap" class="editorwrap">

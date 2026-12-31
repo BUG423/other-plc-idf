@@ -420,6 +420,8 @@ class _DeclaredCalls:
 
 class _Input(_DeclaredCalls, _Model):
     """Typed expression and call parser for an existing program's declarations."""
+    expression_depth = _Editor.expression_depth
+    expression_tokens = _Editor.expression_tokens
 
 
 def _input_parser(model, text):
