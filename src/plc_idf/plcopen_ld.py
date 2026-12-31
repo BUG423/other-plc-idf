@@ -85,7 +85,7 @@ def _effects(step):
         sig = signature(term.name)
         if sig and sig.inouts:
             _require(root and step.kind=="write", "VAR_IN_OUT function requires a standalone assignment")
-            refs = [v.name for k,v in zip(sig.inputs,term.args,strict=True) if k in sig.inouts]
+            refs = [v.name for k,v in zip(pins(term.name, len(term.args)), term.args, strict=True) if k in sig.inouts]
             _require(_independent_writes((step.name, *refs)),
                      "function result conflicts with its VAR_IN_OUT binding")
         for child in term.args:
@@ -101,9 +101,9 @@ class _Writer:
         self.model = model
 
     def emit(self, term):
-        if term.args:
+        if term.args or term.function:
             name = term.name
-            if term.function or name == "-":
+            if term.args and (term.function or name == "-"):
                 kind = _operand_type(self.model,term)
                 # A TC6 inVariable may contain an expression. Keep unary
                 # minus (including signed zero) and context-typed calls
@@ -309,7 +309,8 @@ class _Reader:
                 name = typed[1]
             order = pins(name,len(inputs))
             _require(set(inputs)==set(order) and list(outputs) in (["OUT"],[""]), "invalid LD function pins")
-            term = Term(name,tuple(inputs[p] for p in order),function=bool(typed))
+            _require(inputs or (sig and sig.min_inputs == 0), "undeclared zero-input function")
+            term = Term(name,tuple(inputs[p] for p in order),function=not inputs or bool(typed))
             if typed:
                 _require(_operand_type(self.model,term)==typed[2], "typed operation and operands disagree")
             self.put(key,term,"OUT")

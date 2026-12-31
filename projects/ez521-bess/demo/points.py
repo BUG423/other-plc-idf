@@ -1,7 +1,8 @@
 """Easy521 project watch catalog and optional, local AutoShop symbol bindings.
 
 The CSV supplies opaque operands, never guessed from terminal numbers. A local
-JSON file selects exact symbols or a local CSV supplies exact X/Y names. Reads return process images, not feedback.
+JSON file restricts discovery to selected symbols. Read values describe
+process images. They cannot verify physical actuation.
 Only the two joint v2 FB declarations are parsed, including zero-based arrays.
 """
 import json
@@ -62,25 +63,25 @@ def _unique(fields):
 def load_map(directory):
     """Read local symbol bindings and display metadata, without USB access.
 
-    A points.json file is an explicit allowlist. Without it only exact X/Y
-    base names in the local export qualify. Engineering units and linear
-    conversion are supplied by the site, never inferred from ADC width.
+    Read an optional explicit allowlist or discover exact local symbols.
+    Device-specific profiles need a read-back MAC and are skipped offline.
     """
-    config = directory / "points.json"
-    csv = directory / "VarNameAndAddr.csv"
-    if not config.exists() and not csv.exists():
-        return {}, {}
-    from tools.inspect_vendor_variables import parse_address_csv
-    symbols = parse_address_csv(csv.read_bytes())
-    if config.exists():
-        spec = json.loads(config.read_text("utf-8-sig"), object_pairs_hook=_unique)
-    else:
-        spec = {k: [k,"BOOL"] for k in BASE if k.casefold() in symbols}
+    from .discovery import discover
+    mapping, info = discover(directory)
+    return mapping, info["metadata"]
+
+
+def _bind(spec, symbols, types):
+    """Validate declared types against each exact, separately exported operand."""
+    from .discovery import CHANNEL, _FIELDS, _FAMILIES, _member
+
     if not isinstance(spec, dict):
         raise ValueError("points.json 需要点位对象")
     result, metadata = {}, {}
     for label, item in spec.items():
-        if label not in BASE and not re.fullmatch(r"(?:S\d+\.)?(?:AI|AO|DI|DO)\d+", label):
+        member = _member(label)
+        global_var = label.startswith("GV.") and label[3:].casefold() in types
+        if label not in BASE and not CHANNEL.fullmatch(label) and not member and not global_var:
             raise ValueError("未知硬件点 " + label)
         if isinstance(item, list) and len(item)==2:
             item = {"symbol": item[0], "type": item[1]}
@@ -94,17 +95,31 @@ def load_map(directory):
             raise ValueError("不支持的类型 " + label)
         row = symbols[symbol.casefold()]
         width = 1 if kind == "BOOL" else struct.calcsize("<"+FORMATS[kind])*8
+        key = symbol.casefold()
+        if key in types and kind != types[key]:
+            raise ValueError("GVT 类型不符 " + label)
+        if member:
+            family, slot, field, expected = member
+            if kind != expected or label != f"{family}[{slot}].{field}":
+                raise ValueError("槽位字段类型或名称不符 " + label)
+            item = {**item, "slot": f"{_FAMILIES[family]} [{slot}]", "field":field,
+                    "description":_FIELDS[field]}
+        if global_var and key != label[3:].casefold():
+            raise ValueError("全局变量与符号名称不一致 " + label)
         digital = label in BASE or label.split(".")[-1].startswith(("DI", "DO"))
-        if digital != (kind == "BOOL") or row["width_bits"] != width:
+        if (not (member or global_var) and digital != (kind == "BOOL")) or row["width_bits"] != width:
             raise ValueError("点位类型或位宽不符 " + label)
         gain, offset = item.get("gain",1), item.get("offset",0)
         if (any(type(v) not in (float,int) or not math.isfinite(v) for v in (gain,offset))
-                or gain == 0 or (digital and {"gain","offset","unit"} & item.keys())):
+                or gain == 0 or ((digital or member or global_var) and {"gain","offset","unit"} & item.keys())):
             raise ValueError("点位换算配置不合法 " + label)
         if any(not isinstance(item.get(k,""),str) for k in ("description","unit")):
             raise ValueError("点位说明或单位不合法 " + label)
         result[label] = (row["address"], width, kind)
-        metadata[label] = {**item, "symbol":row["name"], "address":f"0x{row['address']:08X}"}
+        origin = "CSV + GVT" if key in types else "CSV"
+        category = "扩展模块" if member else "全局变量" if global_var else "端子"
+        metadata[label] = {**item, "symbol":row["name"], "address":f"0x{row['address']:08X}",
+                           "category":category, "origin":origin}
     return result, metadata
 
 
@@ -157,7 +172,7 @@ def read_points(channel, mapping, deadline, *, errors=None):
     return values
 
 
-def enrich(sample, mapping):
+def enrich(sample, mapping=None):
     """Attach ST names only for matched decisions. Unknown is never a zero."""
     values = sample["values"]
     st = dict.fromkeys(ST)
@@ -174,7 +189,8 @@ def enrich(sample, mapping):
                            and trace["generation"] == values["GENERATION"] else
                            "aliases" if values["CONTEXT_MATCHED"] else "unavailable")
     sample["types"].update(ST, **BASE)
-    sample["types"].update({k: v[2] for k, v in mapping.items()})
+    sample["types"].update({k: v[2] for k, v in (mapping or {}).items()})
+    sample["types"].update(sample.get("profile", {}).get("mapped", {}))
     return sample
 
 

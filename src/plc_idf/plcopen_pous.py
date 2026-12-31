@@ -32,6 +32,12 @@ class Signature:
     outputs: dict[str, str]
     result: str | None = None
     inouts: dict[str, str] = field(default_factory=dict)
+    min_inputs: int | None = None
+
+    def accepts(self, count: int) -> bool:
+        """Check call arity without inventing missing argument values."""
+        minimum = len(self.inputs) if self.min_inputs is None else self.min_inputs
+        return minimum <= count <= len(self.inputs)
 
 
 _UNITS: ContextVar[dict[str, Signature] | None] = ContextVar("plcopen_pous", default=None)

@@ -55,7 +55,7 @@ def _choices(model):
         if name not in model.types:
             yield name, name, "procedure"
     for name, (inputs, _) in model.functions.items():
-        if inputs and name not in model.types:
+        if (inputs or model.functions.minimum.get(name) == 0) and name not in model.types:
             yield name, name, "function"
 
 
@@ -71,9 +71,10 @@ def call_palette(source: str, edit: dict, *, protected=()) -> dict:
     items = []
     for name, kind, role in _choices(model):
         sig = model.signatures[kind]
-        if not sig["inputs"]:
+        if not sig["inputs"] and not sig["outputs"]:
             continue
         items.append({"name":name, "type":kind, "kind":role, "external":bool(vendor_signature(kind)),
+                      **({"min_inputs":sig["min_inputs"]} if "min_inputs" in sig else {}),
                       "inputs":sig["inputs"], "inouts":sig.get("inouts", {}),
                       "outputs":{} if role=="function" else sig["outputs"],
                       "result":model.functions[name][1] if role=="function" else None})
@@ -99,11 +100,14 @@ def insert_call(source: str, edit: dict, *, protected=()) -> str:
     sig = model.signatures[kind]
     inputs, outputs = edit.get("inputs"), edit.get("outputs", {})
     dest = edit.get("result")
-    _check(type(inputs) is dict and inputs and inputs.keys() == sig["inputs"].keys(),
-           "请连接所有输入及双向引脚。")
+    required = sig.get("min_inputs", len(sig["inputs"]))
+    _check(type(inputs) is dict and required <= len(inputs)
+           and inputs.keys() == set(list(sig["inputs"])[:len(inputs)]),
+           "请连接所有输入及双向引脚，只有末尾的可选输入可留空。")
     _check(type(outputs) is dict and outputs.keys() <= sig["outputs"].keys(), "输出引脚无效。")
     _check((role == "function" and not outputs and dest) or (role != "function" and dest is None),
            "函数需要一个结果变量，功能块及过程只允许按引脚连接输出。")
+    _check(inputs or outputs or role == "function", "只读状态指令至少需要连接一个输出。")
     writes = set()
 
     def target(value, expected):
@@ -117,6 +121,8 @@ def insert_call(source: str, edit: dict, *, protected=()) -> str:
 
     args = []
     for pin, typ in sig["inputs"].items():
+        if pin not in inputs:
+            continue
         value = inputs[pin]
         if pin in sig.get("inouts", {}):
             value = target(value, typ)

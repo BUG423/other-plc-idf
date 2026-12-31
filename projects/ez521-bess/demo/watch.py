@@ -1,4 +1,4 @@
-"""EZ521 joint v2/v3 read-only observer. Fixed memory READ profiles only.
+"""EZ521 joint v2/v3 observer. Only local profiles can select additional READs.
 Windows CDC support requires one matching COM driver. Never controls the PLC.
 """
 import json, secrets, sys, threading, time, webbrowser
@@ -7,10 +7,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0,str(ROOT))
 from target import adapter
-from demo import points
-
-MAPPING, METADATA = points.load_map(ROOT / "data" / "watch")
+from demo import points, discovery
 from tools import easy521_memory_protocol as codec, easy521_protocol as cpu
+
+WATCH = ROOT / "data" / "watch"
+
+
+def _profile(mac=None):
+    # A stale or incomplete export must not suppress fixed CPU diagnostics,
+    # authorize old requests or cause the monitor process to stop retrying.
+    try:
+        return discovery.discover(WATCH, mac)
+    except (OSError, ValueError, RecursionError, OverflowError) as exc:
+        return {}, {"mapped": {}, "metadata": {}, "scope": "点位表无效，已暂停扩展读取",
+                    "notes": [str(exc)[:150]], "revision": "invalid"}
 
 
 DEBUG = ("ethernet-status", "m8000", "m8001", "m8013", "cur-error-count", "bess-output-mailbox")
@@ -53,15 +63,20 @@ def inspect_io(channel, deadline, diag, words, version=2):
                     (22, "control.error"), (23, "CLIENT_ENABLE")):
         runtime[f"D{220+i} {name}"] = diag[i]
     errors = {}
-    terminals = points.read_points(channel,MAPPING,deadline,errors=errors)
+    mapping, profile = _profile(hardware["Ethernet MAC"])
+    if isinstance(channel, CDC):
+        channel.permitted = tuple(mapping.values())
+    terminals = points.read_points(channel, mapping, deadline, errors=errors)
     trace = points.read_trace(channel,deadline) if version == 3 else {}
-    return {"trace": trace, "version": version, "point_errors": errors,
+    return {"profile": profile, "trace": trace, "version": version, "point_errors": errors,
             "terminals": terminals, "types": {**adapter._INPUTS, **adapter._OUTPUTS}, "hardware": hardware, "registers": registers, "runtime": runtime,
             "sample_ms": time.time_ns() // 1000000}
 
 
 class CDC:
     """Open one matching Windows USB COM port per observation, no auto-selection among duplicates."""
+    permitted = ()
+
     def __enter__(self):
         import serial
         from serial.tools.list_ports import comports
@@ -87,7 +102,7 @@ class CDC:
                 continue
         else:
             seq = int.from_bytes(request[4:6], "little")
-            if not any(request == points.request(p, seq) for p in (*MAPPING.values(), *points.TRACE)):
+            if not any(request == points.request(p, seq) for p in (*self.permitted, *points.TRACE)):
                 cpu.parse_read_request(request, profile=cpu.VENDOR_GCM_STATE)
         if time.monotonic()>=deadline or self.port.write(request)!=len(request):
             raise OSError("读取请求未完成")
@@ -108,8 +123,8 @@ def serve(read, page="panel.html"):
     """Serve one local shared sample, expire it on loss and never write logs."""
     token="/"+secrets.token_urlsafe(24)+"/"
     html=Path(__file__).with_name(page).read_bytes()
-    catalog = json.dumps({"source": points.source_lines(), "metadata": METADATA, "st": points.ST, "base": points.BASE,
-                          "mapped": {k: v[2] for k, v in MAPPING.items()}}).encode()
+    catalog = json.dumps({"source": points.source_lines(), "st": points.ST, "base": points.BASE,
+                          **_profile()[1]}).encode()
     latest=(0,{"status":"等待 Type-C 采样"})
     def poll():
         nonlocal latest
@@ -154,8 +169,9 @@ def serve(read, page="panel.html"):
 
 
 def observe_debug():
-    """Read a single live joint v2 snapshot. Propagate USB or layout failures."""
-    return points.enrich(adapter._observe("demo", CDC if sys.platform=="win32" else None, inspect_io=inspect_io), MAPPING)
+    """Return one joint sample and its own validated catalog, or raise on USB failure."""
+    sample = adapter._observe("demo", CDC if sys.platform=="win32" else None, inspect_io=inspect_io)
+    return points.enrich(sample)
 
 
 if __name__=="__main__":

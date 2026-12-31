@@ -60,10 +60,8 @@ def test_ordered_instances_can_share_current_and_previous_values():
     blocks = graph.findall("{*}block")
     for dest, origin in (blocks,blocks[::-1]):
         link = dest.find(".//{*}connection")
-        old = graph.find("{*}inVariable[@localId='"+link.get("refLocalId")+"']")
-        graph.remove(old)
-        link.set("refLocalId",origin.get("localId"))
-        link.set("formalParameter","Q")
+        assert link.get("refLocalId") == origin.get("localId")
+        assert link.get("formalParameter") == "Q"
     restored = import_graph(ET.tostring(doc,encoding="unicode"))["source"]
     assert restored.index("A(CLK := B.Q") < restored.index("B(CLK := A.Q")
     for node in graph:
@@ -101,3 +99,48 @@ def test_catalog_feedback_status_and_changed_pin_order():
         for content in (xml,fbd):
             with pytest.raises(ValueError,match="catalog mismatch"):
                 import_graph(content)
+
+
+# 20 ms, non-retained, all BOOL initialized FALSE. A reads two stored
+# outputs. Both consumers of A must see the new value during the same scan.
+RING = """PROGRAM MAIN
+VAR_INPUT Enable : BOOL; END_VAR
+VAR_OUTPUT First, Second, Third : BOOL; END_VAR
+VAR A, B, C : R_TRIG; END_VAR
+A(CLK := Enable AND NOT (B.Q OR C.Q), Q => First);
+B(CLK := A.Q, Q => Second);
+C(CLK := A.Q XOR B.Q, Q => Third);
+""" + CONFIG
+
+
+def test_interlocked_rings_and_fanout(real_toolchain, tmp_path):
+    ld = export_plcopen(RING)["xml"]
+    xml = from_ld(ld)
+    doc = ET.fromstring(xml)
+    blocks = {b.get("instanceName"): b.get("localId") for b in doc.findall(".//{*}block[@instanceName]")}
+    refs = [w.get("refLocalId") for w in doc.findall(".//{*}block//{*}connection[@formalParameter='Q']")]
+    assert sorted(refs) == sorted(blocks[k] for k in "BCAAB")
+    restored = import_graph(xml)["source"]
+    assert restored == import_graph(ld)["source"]
+    assert import_graph(from_ld(export_plcopen(restored)["xml"]))["source"] == restored
+    signals = {"inputs": {"Enable": "BOOL"}, "outputs": dict.fromkeys(("First", "Second", "Third"), "BOOL")}
+    frames = [{"Enable": v} for v in [True]*7 + [False, True, False, True]*3]
+    for name in ("before", "after"):
+        (tmp_path/name).mkdir()
+    before = _real_replay(real_toolchain, tmp_path/"before", RING, signals, frames)
+    after = _real_replay(real_toolchain, tmp_path/"after", restored, signals, frames)
+    assert before == after and len({v["First"] for v in before}) == 2
+    # A single edit to an actual wire changes only its associated read.
+    wire = doc.find(".//{*}block[@instanceName='B']//{*}connection")
+    wire.set("refLocalId", blocks["C"])
+    changed = import_graph(ET.tostring(doc, encoding="unicode"))["source"]
+    assert changed == restored.replace("B(CLK := A.Q", "B(CLK := C.Q")
+
+
+def test_ambiguous_instances_and_branch_boundaries_remain_explicit():
+    for source in (RING.replace("C(CLK", "B(CLK := Enable); C(CLK"),
+                   RING.replace("B(CLK", "IF Enable THEN B(CLK").replace("C(CLK", "END_IF; C(CLK")):
+        ld = export_plcopen(source)["xml"]
+        xml = from_ld(ld)
+        assert "<expression>B.Q</expression>" in xml
+        assert import_graph(xml)["source"] == import_graph(ld)["source"]

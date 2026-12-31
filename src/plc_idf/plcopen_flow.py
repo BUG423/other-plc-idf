@@ -30,8 +30,8 @@ def pins(name, count):
     from .plcopen_pous import signature
     sig = signature(name)
     if sig:
-        _require(sig.kind == "function" and count == len(sig.inputs), "invalid user function signature")
-        return tuple(sig.inputs)
+        _require(sig.kind == "function" and sig.accepts(count), "invalid user function signature")
+        return tuple(sig.inputs)[:count]
     if name in _SHIFT and count == 2:
         return ("IN", "N") if name in {"SHL","SHR","ROL","ROR"} else ("IN1","IN2")
     if count == 1 and (name == "TRUNC" or re.fullmatch(r"[A-Z0-9]+_TO_[A-Z0-9]+", name)):
@@ -49,7 +49,7 @@ class Term:
     function: bool = False
 
     def text(self):
-        if not self.args:
+        if not self.args and not self.function:
             return self.name
         parts = [child.text() for child in self.args]
         if self.name == "NOT":
@@ -86,7 +86,13 @@ class _Tree(_Model):
         elif self.peek() == "(":
             self.take()
             args, named = [], {}
-            while True:
+            if self.peek() == ")":
+                # A diagnostic function with zero inputs is still a call.
+                # Require explicit external metadata, never a bare operand.
+                from .plcopen_vendor import vendor_signature
+                sig = vendor_signature(token)
+                _require(sig and sig.min_inputs == 0, "undeclared zero-input function")
+            while self.peek() != ")":
                 if self.words[self.at+1:self.at+2] == [":="]:
                     name = self.take()
                     self.take(":=")
@@ -96,12 +102,13 @@ class _Tree(_Model):
                 if self.peek() != ",":
                     break
                 self.take()
+                _require(self.peek() != ")", "trailing comma in LD call")
             self.take(")")
             order = pins(token, len(args))
             if named:
                 _require(named.keys() == set(order), "mixed or unknown named LD arguments")
                 args = [args[named[key]] for key in order]
-            term = Term(token, tuple(args), function=token in _BINARY and len(args)==2)
+            term = Term(token, tuple(args), function=not args or (token in _BINARY and len(args)==2))
         else:
             term = Term(token)
         while (level := _PRECEDENCE.get(self.peek(), 0)) >= minimum:

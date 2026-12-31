@@ -16,6 +16,9 @@ th{position:sticky;top:0;background:#182331}td,code,.bank button{font:13px ui-mo
 .bank{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:6px;margin:6px 0 12px}
 .bank button{text-align:left;overflow-wrap:anywhere}.bank button b{font-size:14px}
 .bank .on{background:#153d39;border-color:#2f7866}details{margin-bottom:14px}
+#slots{grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));margin-bottom:12px}
+#slots button{text-align:left;line-height:1.7}#slots b{font:600 16px system-ui;margin:0 0 6px}
+#profile{line-height:1.65;overflow-wrap:anywhere}#slots small{display:block}
 #code{overflow:auto;max-height:360px;background:#0e1822;line-height:1.7;border-radius:6px}
 #code div{white-space:pre;min-width:max-content;padding:3px 10px}
 #code small{display:inline-block;width:45px;color:#7792ac}
@@ -29,13 +32,15 @@ th{position:sticky;top:0;background:#182331}td,code,.bank button{font:13px ui-mo
 <header><h1>在线调试</h1><strong id="status">等待采样</strong><button id="pause" disabled>冻结画面</button></header>
 <section id="cards"></section>
 <p id="mapping"></p>
+<p id="profile"></p>
+<section id="slots" aria-label="扩展模块"></section>
 <div id="pins"></div>
 <p>Y、DO 和 AO 显示输出映像。实际端子电压和执行器动作需独立反馈。网口配置不代表物理链路。</p>
 <details id="source"><summary>ST 源码与变量 · 查看功能块退出值</summary>
 <nav><select id="block" aria-label="功能块"></select><p>本地源码，未核对运行镜像。点击变量筛选。动态下标展开整组，无法还原循环每一步。</p></nav>
 <div id="code"></div></details>
 <nav><input id="search" placeholder="搜索变量、点位、符号或地址">
-<select id="group"><option>全部</option><option>端子</option><option>ST 变量</option><option>硬件与系统</option><option>运行变量</option><option>程序接口</option><option>寄存器</option></select>
+<select id="group"><option>全部</option><option>端子</option><option>扩展模块</option><option>全局变量</option><option>ST 变量</option><option>硬件与系统</option><option>运行变量</option><option>程序接口</option><option>寄存器</option></select>
 <label><input style="min-width:0" type="checkbox" id="diff"> 仅变化</label>
 <label><input style="min-width:0" type="checkbox" id="valid"> 仅有效</label><span id="count"></span></nav>
 <article id="inspect"><span id="detail">点选任一端子或表格行，查看原始值和最近 60 次有效采样趋势。</span>
@@ -55,12 +60,12 @@ function show(v,t){
 }
 function format(k,v,t){
  const m=catalog.metadata[k]
- if(!m||v==null||typeof v!=='number')return show(v,t)
+ if(!m||v==null||typeof v!=='number'||(m.gain==null&&m.offset==null&&!m.unit))return show(v,t)
  const x=v*(m.gain??1)+(m.offset??0)
  return Number.isFinite(x)?Number(x.toPrecision(8))+' '+(m.unit??''):'换算超限'
 }
 function detail(k,v,t,g){
- if(g==='端子'){
+ if(g==='端子'||g==='全局变量'||g==='扩展模块'){
   if(!(k in catalog.mapped))return '未映射'
   if(sample?.point_errors?.[k])return sample.point_errors[k]
   return v==null?'未取得':show(v,t)
@@ -86,7 +91,7 @@ function inspect(append){
  ctx.clearRect(0,0,400,84)
  if(!selected)return
  const [g,k,t,v]=row??['',selected,'',null], m=catalog.metadata[k]
- $('detail').textContent=[k,m?.description,m?.symbol,m?.address,t,format(k,v,t),detail(k,v,t,g)].filter(Boolean).join('  ·  ')
+ $('detail').textContent=[k,m?.description,m?.symbol,m?.address,m?.origin,t,format(k,v,t),detail(k,v,t,g)].filter(Boolean).join('  ·  ')
  if(!['number','boolean'].includes(typeof v)){historyPoints=[];return}
  if(append||!historyPoints.length){historyPoints.push(Number(v));if(historyPoints.length>60)historyPoints.shift()}
  const min=Math.min(...historyPoints),max=Math.max(...historyPoints)
@@ -103,7 +108,7 @@ function draw(){
  for(const [g,k,t,v] of rows){
   const old=prev.get(k), changed=old!=null&&v!=null&&v!==old, m=catalog.metadata[k]
   if(($('group').selectedIndex&&$('group').value!==g)||($('diff').checked&&!changed)||($('valid').checked&&v==null))continue
-  if(q&&![k,m?.symbol,m?.description,m?.address].some(s=>s?.toLowerCase().includes(q)))continue
+  if(q&&![k,m?.symbol,m?.description,m?.address,m?.slot].some(s=>s?.toLowerCase().includes(q)))continue
   const tr=document.createElement('tr')
   tr.className=k===selected?'picked':changed?'changed':''
   for(const text of [g,k,t,format(k,v,t),format(k,old,t),detail(k,v,t,g)])tr.insertCell().textContent=text
@@ -116,9 +121,11 @@ function draw(){
  for(const [key,button] of pinButtons)button.classList.toggle('selected',selected===key)
  for(const [key,button] of codeValues)button.classList.toggle('selected',key===selected)
 }
-function setup(){
+function pins(){
+ pinButtons.clear();$('pins').replaceChildren()
  const banks=new Map()
  for(const k of Object.keys({...catalog.base,...catalog.mapped})){
+  if((catalog.metadata[k]?.category??'端子')!=='端子')continue
   const group=k.replace(/\d+$/,'')
   if(!banks.has(group)){
    const label=document.createElement('small'), bank=document.createElement('div')
@@ -127,9 +134,41 @@ function setup(){
   }
   const button=document.createElement('button'), v=document.createElement('b')
   button.append(k,v);button.onclick=()=>choose(k,'端子',true)
-  button.title=catalog.metadata[k]?.description??k
+  const m=catalog.metadata[k]
+  button.title=[k,m?.description,m?.symbol,m?.address].filter(Boolean).join(' · ')
   pinButtons.set(k,button);banks.get(group).append(button)
  }
+}
+function modules(s){
+ const slots=new Map()
+ for(const [k,m] of Object.entries(catalog.metadata)){
+  if(m.category==='端子'||!m.category)continue
+  const value=s.terminals?.[k]??null
+  rows.push([m.category,k,m.type,value])
+  if(!m.slot)continue
+  if(!slots.has(m.slot))slots.set(m.slot,{})
+  slots.get(m.slot)[m.field]=value
+ }
+ $('slots').replaceChildren()
+ for(const [name,fields] of slots){
+  const button=document.createElement('button'), title=document.createElement('b'), version=document.createElement('small')
+  const {ConfigModule:cfg,MountedModule:actual,Error:err,bDisableSlot:off}=fields
+  const states=[]
+  if(err===true)states.push('故障')
+  if(off===true)states.push('已禁用')
+  if(cfg==null||actual==null)states.push('型号待确认')
+  else if(cfg!==actual)states.push('型号代码不符')
+  else if(actual===0)states.push('代码为零')
+  if(states.length)button.className='warn'
+  title.textContent=name+' · '+(states.join(' / ')||'型号代码一致')
+  version.textContent='逻辑 '+show(fields.LogicVersion)+'　软件 '+show(fields.SWVersion)+'　故障 '+show(err)
+  button.append(title,'组态 '+show(cfg)+'　实装 '+show(actual),version)
+  button.onclick=()=>choose(name,'扩展模块',true)
+  $('slots').append(button)
+ }
+}
+function setup(){
+ pins()
  for(const k of Object.keys(catalog.source))$('block').add(new Option(k))
  renderCode()
 }
@@ -172,14 +211,24 @@ function refreshCode(){
 $('block').onchange=renderCode
 $('source').ontoggle=refreshCode
 function update(s){
- if(s.sample_ms&&sample?.sample_ms===s.sample_ms)return
- const continuous=s.hardware&&sample&&s.scan_count>=sample.scan_count&&s.version===sample.version
+ const changed=s.profile&&s.profile.revision!==catalog.revision
+ if(changed){
+  catalog={...catalog,...s.profile}
+  selected='';$('detail').textContent='设备或点位表已切换，已清空趋势。'
+  $('search').value='';$('group').selectedIndex=0;$('diff').checked=false
+  pins()
+ }
+ if(!changed&&s.sample_ms&&sample?.sample_ms===s.sample_ms)return
+ const continuous=!changed&&s.hardware&&sample&&s.hardware['Ethernet MAC']===sample.hardware['Ethernet MAC']
+  &&s.scan_count>=sample.scan_count&&s.version===sample.version
  prev=new Map(continuous?rows.map(([,k,,v])=>[k,v]):[])
  if(!continuous)historyPoints=[]
  rows=[]; sample=s.hardware?s:null
  $('cards').replaceChildren()
  $('status').className=sample?'':'warn'
  $('status').textContent=sample?'实时 · v'+s.version+' · '+new Date(s.sample_ms).toLocaleTimeString()+' · 读取 '+s.age_ms+' ms':s.status
+ $('profile').textContent=[s.hardware?.['Ethernet MAC'],sample?catalog.scope:'离线点位目录',...(catalog.notes??[])].filter(Boolean).join(' · ')
+ $('profile').className=catalog.notes?.length?'warn':''
  for(const [k,button] of pinButtons){
   const v=s.terminals?.[k]??null,t=catalog.mapped[k]??'BOOL'
   button.lastChild.textContent=k in catalog.mapped?format(k,v,t):'未映射'
@@ -187,7 +236,9 @@ function update(s){
   rows.push(['端子',k,t,v])
  }
  for(const [k,t] of Object.entries(catalog.st))rows.push(['ST 变量',k,t,s.st?.[k]??null])
- $('mapping').textContent='端子已配置 '+Object.keys(catalog.mapped).length+' / '+pinButtons.size+' · ST 有效值 '+Object.values(s.st??{}).filter(v=>v!=null).length+' / '+Object.keys(catalog.st).length+' · '+({snapshot:'功能块退出快照',aliases:'决策字段映射',unavailable:'无匹配决策'}[s.st_origin]??'未采样')
+ modules(s)
+ const terminals=[...pinButtons.keys()],globals=rows.filter(r=>r[0]==='全局变量')
+ $('mapping').textContent='端子已配置 '+terminals.filter(k=>k in catalog.mapped).length+' / '+pinButtons.size+' · 有效 '+terminals.filter(k=>s.terminals?.[k]!=null).length+' · 全局变量 '+globals.filter(r=>r[3]!=null).length+' / '+globals.length+' · ST 有效值 '+Object.values(s.st??{}).filter(v=>v!=null).length+' / '+Object.keys(catalog.st).length+' · '+({snapshot:'功能块退出快照',aliases:'决策字段映射',unavailable:'无匹配决策'}[s.st_origin]??'未采样')
  if(sample){
   for(const [k,v] of Object.entries({'CPU':s.hardware['CPU GCM'],'IPv4':s.hardware.IPv4,'TCP 会话':s.values.TCP_CONNECTED,'系统错误数':s.hardware['_CurErrLst.Quantity'],'发布序号':s.scan_count})){
    const card=document.createElement('article'),n=document.createElement('b')

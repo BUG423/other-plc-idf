@@ -73,6 +73,7 @@ class _Functions(dict):
     def __init__(self):
         super().__init__()
         self.inouts = {}
+        self.minimum = {}
 
 
 def _functions(model):
@@ -88,6 +89,8 @@ def _functions(model):
         if sig.kind == "function":
             result[name] = sig.inputs, sig.result
             result.inouts[name] = set(sig.inouts)
+            if sig.min_inputs is not None:
+                result.minimum[name] = sig.min_inputs
     parser = copy(model)
     for i in range(model.first):
         if model.words[i] != "FUNCTION":
@@ -409,7 +412,9 @@ class _DeclaredCalls:
                 self.take(",")
                 _require(self.peek() != ")")
         self.take(")")
-        _require(used == inputs.keys())
+        minimum = self.functions.minimum.get(name, len(inputs))
+        _require(len(used) >= minimum and used == set(order[:len(used)]),
+                 "函数参数缺失，只有声明的末尾可选引脚可以省略。")
         logic = None
         if result == "BOOL":
             label = self.span(start, self.at).upper()
@@ -536,6 +541,8 @@ class TypedEditor(_DeclaredCalls, _Editor):
             _require(name not in self.block_pins and name not in FUNCTION_NAMES
                      and name not in WATCH_TYPES and name not in _RESERVED)
             self.signatures[name] = dict(kind="function", inputs=inputs, outputs={"OUT": result})
+            if name in self.functions.minimum:
+                self.signatures[name]["min_inputs"] = self.functions.minimum[name]
             if self.functions.inouts.get(name):
                 self.signatures[name]["inouts"] = {k: t for k, t in inputs.items() if k in self.functions.inouts[name]}
         self.user_functions.update(self.functions)

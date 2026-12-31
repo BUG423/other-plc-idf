@@ -25,7 +25,8 @@ from .plcopen_pous import Signature, _identity
 SCHEMA = "plcidf.vendor.v1"
 MAX_BYTES = 256 * 1024
 _CATALOG: ContextVar[dict[str, Signature] | None] = ContextVar("plcopen_vendor", default=None)
-_FIELDS = {"name", "kind", "inputs", "outputs", "result", "aliases", "input_order", "inouts"}
+_FIELDS = {"name", "kind", "inputs", "outputs", "result", "aliases", "input_order", "inouts",
+           "min_inputs", "variadic"}
 # Bare names also share the namespace of the typed LD operators. A project
 # prototype must not reinterpret e.g. an ADD_UINT emitted for an ADD call.
 _TYPED = re.compile(r"(ADD|SUB|MUL|DIV|MOD|EXPT|LT|GT|LE|GE|EQ|NE)_[A-Z0-9]+")
@@ -92,7 +93,9 @@ def _parse(entry, catalog):
     inouts = _pins(entry.get("inouts", {}))
     # Read-only status blocks and diagnostic procedures may only publish
     # outputs. An empty declaration still cannot identify an invocation.
-    _require((inputs or (kind != "function" and outputs)) and not inputs.keys() & outputs.keys(),
+    _require((inputs or (kind != "function" and outputs)
+              or (kind == "function" and ("variadic" in entry or "min_inputs" in entry)))
+             and not inputs.keys() & outputs.keys(),
              "missing or conflicting vendor inputs")
     _require(inouts.items() <= inputs.items(), "inouts must be an identically typed subset of inputs")
     if "input_order" in entry:
@@ -101,6 +104,27 @@ def _parse(entry, catalog):
         labels = [_identifier(label) for label in order]
         _require(set(labels) == inputs.keys(), "vendor input order must name each pin exactly once")
         inputs = {label: inputs[label] for label in labels}
+    minimum = None
+    if "min_inputs" in entry or "variadic" in entry:
+        _require(kind == "function", "variable arity requires a scalar function")
+        if "variadic" in entry:
+            tail = entry["variadic"]
+            _require("min_inputs" not in entry and type(tail) is dict
+                     and set(tail) == {"prefix", "type", "min", "max"}, "invalid variadic fields")
+            low, high = tail["min"], tail["max"]
+            _require(type(low) is int and type(high) is int and 0 <= low < high <= 64-len(inputs),
+                     "invalid variadic bounds")
+            minimum = len(inputs) + low
+            prefix, typ = _identifier(tail["prefix"]), _type(tail["type"])
+            for number in range(1, high+1):
+                pin = _identifier(f"{prefix}{number}")
+                _require(pin not in inputs, "duplicate variadic pin")
+                inputs[pin] = typ
+        else:
+            minimum = entry["min_inputs"]
+        _require(type(minimum) is int and 0 <= minimum <= len(inputs)
+                 and (minimum < len(inputs) or not inputs)
+                 and inouts.keys() <= set(list(inputs)[:minimum]), "invalid optional vendor pins")
     result = None
     if kind == "function":
         _require(not outputs, "a vendor function uses result, not output mappings")
@@ -113,7 +137,8 @@ def _parse(entry, catalog):
     for raw in (entry.get("name"), *aliases):
         name = _qualified(raw)
         _require(name not in catalog and len(catalog) < 256, "duplicate or excessive vendor names")
-        catalog[name] = Signature(name, kind, inputs.copy(), outputs.copy(), result, inouts=inouts.copy())
+        catalog[name] = Signature(name, kind, inputs.copy(), outputs.copy(), result,
+                                  inouts=inouts.copy(), min_inputs=minimum)
 
 
 def parse_vendor(text: str) -> dict[str, Signature]:
@@ -160,8 +185,12 @@ def catalog_hash(catalog: dict[str, Signature]) -> str:
     Aliases count as separate declarations. Pin order and types are part of
     the digest. No files are accessed. This does not identify library code.
     """
-    rows = [(key, sig.kind, list(sig.inputs.items()), list(sig.outputs.items()),
-             sig.result, sorted(sig.inouts.items())) for key, sig in sorted(catalog.items())]
+    # Keep existing fixed-signature XML readable with its original digest.
+    rows = []
+    for key, sig in sorted(catalog.items()):
+        row = (key, sig.kind, list(sig.inputs.items()), list(sig.outputs.items()),
+               sig.result, sorted(sig.inouts.items()))
+        rows.append(row if sig.min_inputs is None else (*row, sig.min_inputs))
     return hashlib.sha256(json.dumps(rows, separators=(",", ":")).encode()).hexdigest()
 
 

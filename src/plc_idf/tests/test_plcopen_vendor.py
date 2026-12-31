@@ -432,3 +432,72 @@ END_FUNCTION
         results.append([sample["values"]["Y"] for sample in record["samples"]])
     assert results[0] == results[1] == [-9,0,3,51]
     assert results[2] == [-12,0,4,68]
+
+
+SUM = {"name": "Demo.Sum", "kind": "function", "inputs": {}, "result": "INT",
+       "variadic": {"prefix": "Val", "type": "INT", "min": 2, "max": 5}}
+
+
+def test_variable_arity_roundtrip_and_edits():
+    from plc_idf.fbd_flow import from_ld, import_graph
+    from .test_edit_calls import _request, call_palette, insert_call
+
+    source = SOURCE.replace("Demo.Scale(X, 2)", "Demo.Sum(X, 2)").replace(
+        "END_PROGRAM", "Y := Demo.Sum(Val3:=2, Val1:=X, Val2:=Y); END_PROGRAM")
+    status = {"name": "Demo.Status", "kind": "procedure", "inputs": {}, "outputs": {"Online": "BOOL"}}
+    with vendor_scope(_catalog(SUM, LATCH, SEND, status)):
+        items = {it["name"]: it for it in call_palette(source, _request(source))["items"]}
+        assert items["DEMO.SUM"]["min_inputs"] == 2
+        assert not items["DEMO.STATUS"]["inputs"]
+        more = insert_call(source, _request(source, name="DEMO.STATUS", inputs={}, outputs={"ONLINE":"Ready"}))
+        args = {f"VAL{i}": str(i) for i in range(1, 6)}
+        edited = insert_call(more, _request(more, name="DEMO.SUM", inputs=args, result="Y"))
+        ld = export_plcopen(edited)["xml"]
+        fbd = from_ld(ld)
+        st = import_graph(fbd)["source"]
+        assert st == parse_ld(ld)["source"]
+        assert "DEMO.STATUS(ONLINE => READY)" in st
+        for call in ("DEMO.SUM(1, 2, 3, 4, 5)", "DEMO.SUM(X, Y, 2)", "DEMO.SUM(X, 2)"):
+            assert call in st
+        with pytest.raises(ValueError):
+            insert_call(source, _request(source, name="DEMO.SUM", inputs={"VAL1":"X","VAL3":"2"}, result="Y"))
+        for bad in ("X", "X,1,2,3,4,5", "Val1:=X,Val3:=2", "X, Run"):
+            with pytest.raises(ValueError):
+                export_plcopen(source.replace("Demo.Sum(X, 2)", f"Demo.Sum({bad})"))
+        with pytest.raises(ValueError):
+            import_graph(fbd.replace('formalParameter="VAL2"', 'formalParameter="VAL5"', 1))
+    with vendor_scope(_catalog(dict(SUM, variadic={**SUM["variadic"], "min":1}), LATCH, SEND, status)):
+        with pytest.raises(ValueError, match="catalog mismatch"):
+            import_graph(fbd)
+
+
+def test_optional_arguments_preserve_writable_identity():
+    from plc_idf.fbd_flow import from_ld, import_graph
+    tick = dict(TICK, inputs={"Count":"INT","Delta":"INT"}, min_inputs=1)
+    with vendor_scope(_catalog(tick)):
+        xml = from_ld(export_plcopen("PROGRAM MAIN VAR n,x: INT; END_VAR "
+                                      "x:=Demo.Tick(n); x:=Demo.Tick(n,2); END_PROGRAM")["xml"])
+        assert xml.count("<inOutVariable ") == 2
+        assert "DEMO.TICK(N, 2)" in import_graph(xml)["source"]
+    for bad in (dict(tick, min_inputs=True), dict(tick, input_order=["Delta", "Count"]),
+                dict(SUM, min_inputs=1), dict(SUM, variadic={**SUM["variadic"],"max":65}),
+                dict(SUM, inputs={"Val2":"INT"}), dict(SEND, min_inputs=1)):
+        with pytest.raises(ValueError):
+            _catalog(bad)
+
+
+def test_nullary_vendor_reads_stay_calls():
+    from plc_idf.fbd_flow import from_ld, import_graph
+    from .test_edit_calls import _request, call_palette, insert_call
+
+    status = dict(name="Demo.Cpu", kind="function", inputs={}, min_inputs=0, result="INT")
+    source = "PROGRAM MAIN VAR x: INT; END_VAR x := Demo.Cpu() + 1; END_PROGRAM"
+    with vendor_scope(_catalog(status)):
+        assert call_palette(source, _request(source))["items"][0]["min_inputs"] == 0
+        edited = insert_call(source, _request(source, name="DEMO.CPU", inputs={}, result="x"))
+        ld = export_plcopen(edited)["xml"]
+        fbd = from_ld(ld)
+        assert ld.count('typeName="DEMO.CPU"') == fbd.count('typeName="DEMO.CPU"') == 2
+        assert import_graph(fbd)["source"].count("DEMO.CPU()") == 2
+        with pytest.raises(ValueError):
+            export_plcopen(source.replace("Cpu()", "Cpu(1)"))

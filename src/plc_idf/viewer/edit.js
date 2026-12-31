@@ -422,12 +422,13 @@ function createEditor() {
         if(pin.parentElement.localName==="inOutVariables") b.textContent="↔ "+b.textContent;
         if (wire) {
           const ref=attr(wire,"refLocalId"), old=ref+"."+attr(wire,"formalParameter");
-          b.title="来自 #"+old+" · 点击改接";
+          const src=nodes.get(ref), name=src?.getAttribute("instanceName");
+          b.title="来自 #"+old+(name?" · "+name+"."+attr(wire,"formalParameter"):"")+" · 点击改接";
           if(feedback(wire)){
             b.textContent="↶ "+b.textContent;
             b.classList.add("feedback");
             b.title+=" · 反馈，取本次调用前保存的输出";
-          }
+          } else if(name) b.title+=" · 取前面已执行实例的输出";
           b.onclick=()=>{
             const val=prompt("输入来源编号（如 4.OUT）或 =变量名、=常量",old.replace(/\.$/,""))?.trim();
             if (val) reconnect(wire,n,val);
@@ -632,11 +633,11 @@ function createEditor() {
   function showPins(item,writable) {
     const box=$("callPins");
     box.replaceChildren();
-    function add(group,name,type,caption,write) {
+    function add(group,name,type,caption,write,optional=false) {
       const label=document.createElement("label");
       label.textContent=caption+" · "+name+"  "+type;
       const input=document.createElement("input"),options=document.createElement("datalist");
-      input.required=group!=="outputs";
+      input.required=group!=="outputs" && !optional;
       input.autocomplete="off";input.spellcheck=false;
       input.dataset.group=group;input.dataset.pin=name;
       input.placeholder=!input.required?"可留空":write?"选择可写变量":"变量或表达式";
@@ -646,9 +647,10 @@ function createEditor() {
         if (model.types[k]===type) options.append(new Option(k,k));
       label.append(input,options);box.append(label);
     }
+    const optional=Object.keys(item.inputs).slice(item.min_inputs ?? Infinity);
     for (const [pin,type] of Object.entries(item.inputs)) {
-      const ref=Object.hasOwn(item.inouts,pin);
-      add("inputs",pin,type,ref?"↔ 双向":"← 输入",ref);
+      const ref=Object.hasOwn(item.inouts,pin), skip=optional.includes(pin);
+      add("inputs",pin,type,ref?"↔ 双向":skip?"← 可选":"← 输入",ref,skip);
     }
     for (const [pin,type] of Object.entries(item.outputs)) add("outputs",pin,type,"→ 输出",true);
     if (item.result) add("result","OUT",item.result,"→ 返回值",true);
@@ -656,8 +658,10 @@ function createEditor() {
       (item.external?"外部指令只核对声明，执行需要对应的库。":"双向引脚与返回值须连接不同的可写变量。");
     const preview=()=>{
       const req=callRequest(), args=[];
-      for (const k of Object.keys(item.inputs))
+      for (const k of Object.keys(item.inputs)) {
+        if (optional.includes(k) && !req.inputs[k] && !optional.slice(optional.indexOf(k)+1).some(p=>req.inputs[p])) break;
         args.push((item.result?"":k+" := ")+(req.inputs[k]||"…"));
+      }
       for (const [k,v] of Object.entries(req.outputs)) args.push(k+" => "+v);
       $("callPreview").textContent=(item.result?(req.result||"…")+" := ":"")+item.name+"("+args.join(", ")+");";
       $("formerror").textContent="";

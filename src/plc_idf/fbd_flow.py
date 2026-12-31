@@ -41,49 +41,65 @@ def import_graph(xml, **options):
 
 
 def _feedback(graph):
-    """Connect an unmodified, single-use FB output read back to its own call.
+    """Link unique instance outputs inside one straight-line sequence.
 
-    Only pure expressions feeding that instance in the same statement are
-    eligible. No reads are folded across writes, control transfers or calls.
-    The graph importer must still recover exactly the original ST.
+    Walk backwards from value inputs only, through scalar operators. A read
+    before the source call uses stored state, a later read uses its result.
+    Never infer storage for a stateless cycle or collapse a reference pin.
+    The importer must independently reconstruct the exact checked source.
     """
-    uses = {}
+    counts = Counter(n.get("instanceName", "").upper() for n in graph)
+    nodes, instances, region = {}, {}, {}
+    uses = Counter(link.get("refLocalId") for link in graph.iter(_P+"connection"))
+    segment = 0
     for node in graph:
-        for link in node.iter(_P+"connection"):
-            uses.setdefault(link.get("refLocalId"), []).append(link)
-    counts = Counter(n.get("instanceName","").upper() for n in graph)
-    pending = []
-    for node in list(graph):
-        if node.tag == _P+"inVariable":
-            pending.append(node)
-            continue
-        if node.tag == _P+"block" and not node.get("instanceName"):
-            continue
-        instance = node.get("instanceName")
-        if instance and counts[instance.upper()] == 1 and node.tag == _P+"block":
-            outputs = {v.get("formalParameter","").upper(): v
-                       for v in node.findall(f"{_P}outputVariables/{_P}variable")}
-            for operand in pending:
-                name, _, pin = operand.findtext(_P+"expression","").upper().partition(".")
-                links = uses.get(operand.get("localId"), [])
-                if (name != instance.upper() or pin not in outputs or len(links)!=1
-                        or operand.get("negated","false") not in ("false","0")
-                        or operand.get("edge","none")!="none"):
-                    continue
-                link = links[0]
-                # Only fold in a tree that reaches this call. A reference
-                # argument must retain variable identity, never a value wire.
-                if link in node.findall(f"{_P}inOutVariables/{_P}variable/{_P}connectionPointIn/{_P}connection"):
-                    continue
-                link.set("refLocalId", node.get("localId"))
-                link.set("formalParameter", pin)
-                _route(link, node, outputs[pin])
-                graph.remove(operand)
-        pending.clear()
+        if node.tag in (_P+"label", _P+"jump", _P+"return"):
+            segment += 1
+        key = node.get("localId")
+        nodes[key], region[node] = node, segment
+        instance = node.get("instanceName", "").upper()
+        if instance and counts[instance] == 1 and node.tag == _P+"block":
+            instances[instance] = node
+
+    def inputs(block):
+        return block.findall(f"{_P}inputVariables/{_P}variable/{_P}connectionPointIn/{_P}connection")
+
+    removed, lanes = set(), {}
+    for target in instances.values():
+        pending = inputs(target)
+        visited = set()
+        while pending:
+            link = pending.pop()
+            key = link.get("refLocalId")
+            operand = nodes.get(key)
+            if operand is None or key in visited or region[operand] != region[target]:
+                continue
+            visited.add(key)
+            if operand.tag == _P+"block" and not operand.get("instanceName"):
+                pending.extend(inputs(operand))
+                continue
+            if (operand.tag != _P+"inVariable" or uses[key] != 1
+                    or operand.get("negated", "false") not in ("false", "0")
+                    or operand.get("edge", "none") != "none"):
+                continue
+            name, _, pin = operand.findtext(_P+"expression", "").upper().partition(".")
+            origin = instances.get(name)
+            if origin is None or not pin or region[origin] != region[target]:
+                continue
+            output = next((v for v in origin.findall(f"{_P}outputVariables/{_P}variable")
+                           if v.get("formalParameter", "").upper() == pin), None)
+            if output is None:
+                continue
+            link.set("refLocalId", origin.get("localId"))
+            link.set("formalParameter", pin)
+            lane = lanes.setdefault((name, pin), len(lanes))
+            _route(link, origin, output, lane)
+            removed.add(operand)
+    graph[:] = [node for node in graph if node not in removed]
 
 
-def _route(link, block, output):
-    """Route a feedback line above the call. Coordinates never affect logic."""
+def _route(link, block, output, lane):
+    """Share a left-side route for fan-out from the same instance pin."""
     points = link.findall(_P+"position")
     pos = block.find(_P+"position")
     rel = output.find(f"{_P}connectionPointOut/{_P}relPosition")
@@ -91,13 +107,17 @@ def _route(link, block, output):
         return
     try:
         x, y = int(pos.get("x")), int(pos.get("y"))
+        bottom = y + int(block.get("height")) + 8 + (lane % 4)*3
         ox, oy = x+int(rel.get("x")), y+int(rel.get("y"))
         ix, iy = int(points[0].get("x")), int(points[0].get("y"))
     except (ValueError, TypeError):
         return
     for point in points[1:]:
         link.remove(point)
-    for px,py in ((ix-20,iy),(ix-20,y-14),(ox+16,y-14),(ox+16,oy),(ox,oy)):
+    # The SDK reserves 62 units before ordinary leaves. Wrap line lanes
+    # in dense drawings without moving or reordering any executing nodes.
+    left = max(0, min(ix-12, 10 + (lane % 8)*6))
+    for px, py in ((left, iy), (left, bottom), (ox+16, bottom), (ox+16, oy), (ox, oy)):
         ET.SubElement(link,_P+"position", x=str(px), y=str(py))
 
 
