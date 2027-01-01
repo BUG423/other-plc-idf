@@ -116,7 +116,8 @@ def build(*, source, project_dir, baseline_bundle, symbol_metadata, bindings_rep
         raise ValueError('generated C binding header differs from the symbol metadata report')
     sources = [(Path(source).absolute(), 'source.st'), (Path(__file__).absolute(), 'native-client-builder'),
                (generated_header, 'raw-tcp-bindings-header')]
-    sources += [(ROOT / 'tools' / name, name) for name in (*C_FILES, *H_FILES)]
+    sources += [(ROOT / 'tools' / name, name) for name in (*C_FILES, *H_FILES)
+                if name != 'joint_symbols.h']
     inputs = [(project / name, name) for name in native.PROJECT_INPUTS if name != 'STTemp/SBR_001.o']
     inputs += [(baseline, 'baseline-stprog'), (project / 'Temp/stuserprog.o', 'baseline-stuserprog'),
                (project / 'STTemp/SBR_001.o', 'vendor-sbr'), (symbol_path, 'new-symbol-metadata'),
@@ -163,6 +164,16 @@ def build(*, source, project_dir, baseline_bundle, symbol_metadata, bindings_rep
     try:
         for path, _ in sources:
             (frozen / path.name).write_bytes(snapshots[path])
+        if 'joint_symbols.h' in H_FILES:
+            # Build from the same two frozen inputs used to check allocation.
+            # Only the private candidate contains the site's compact map.
+            from demo.runtime import directory_header
+            symbols = frozen/'joint_symbols.h'
+            content = directory_header(snapshots[project/'VarNameAndAddr.csv'],
+                                       snapshots[project/'变量表.gvt']).encode('ascii')
+            symbols.write_bytes(content)
+            snapshots[symbols] = content
+            sources.append((symbols,'joint_symbols.h'))
         config = frozen / 'build-config.h'
         config.write_text('#define PLCIDF_BUILD_BINDINGS_HEADER 1\n'
                           f'#define PLCIDF_CLIENT_ENABLE {int(enable_control)}\n'
@@ -189,6 +200,8 @@ def build(*, source, project_dir, baseline_bundle, symbol_metadata, bindings_rep
         objects = []
         if 'joint_trace.h' in H_FILES:
             target.append('-DPLCIDF_TRACE_V3=1')
+        if 'joint_symbols.h' in H_FILES:
+            target.append('-DPLCIDF_SYMBOLS_V4=1')
         for name in C_FILES:
             obj = output / (Path(name).stem + '.o')
             run([*target, '-c', frozen / name, '-o', obj]); objects.append(obj)

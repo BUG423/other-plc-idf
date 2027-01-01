@@ -177,6 +177,12 @@ def test_usb_only_uses_current_profile(tmp_path, monkeypatch):
         def write(self, frame):
             if len(frame) == 22:
                 assert frame[3] == 3 and frame[8] == 1
+                address = int.from_bytes(frame[14:18], "little")
+                if address in (0x06200000, 0x06206000, 0x0620A200):
+                    size = {0x06200000:24, 0x06206000:16, 0x0620A200:8}[address]
+                    assert int.from_bytes(frame[18:], "little") == 8*size
+                    self.stream = BytesIO(struct.pack("<H", 22+size)+frame[2:8]+b"\x02"+frame[9:]+bytes(size))
+                    return len(frame)
                 self.reads.append(int.from_bytes(frame[14:18], "little"))
                 self.stream = BytesIO(b"\x17\0"+frame[2:8]+b"\x02"+frame[9:]+b"\x01")
             else:
@@ -197,3 +203,149 @@ def test_usb_only_uses_current_profile(tmp_path, monkeypatch):
     assert device.port.reads == [3, 99]
     with pytest.raises(ValueError):
         device._read_reply(points.request((99, 1, "BOOL"), 9), maximum=23, deadline=time.monotonic()+1)
+
+
+def _chunks(data, size=224):
+    return [data[i:i+size] for i in range(0,len(data),size)]
+
+
+def test_self_describing_directory_and_corruption():
+    from demo import runtime
+    import zlib
+    data = runtime.directory_bytes()
+    assert "JOINT_SYMBOL_OFFSET 1080u" in runtime.directory_header()
+    assert len(data) == 1120 and runtime.START+len(data) == 2200
+    assert list(runtime.decode(data)["st"].items()) == list(points.ST.items())
+    assert runtime.decode(data)["tag"] == points.layout_tag()
+    for broken in (data[:-1], data+b"\0", data[:-2]+b"xx", bytes(len(data))):
+        with pytest.raises(ValueError):
+            runtime.decode(broken)
+
+    def repair(raw):
+        return raw[:-4]+struct.pack("<I",zlib.crc32(raw[:-4]))
+    for bad in (data.replace(b"[121]", b"[999]",1),data.replace(b"@FB",b".FB",1),
+                data.replace(b"~rVpu",b"~rSOC",1), data[:4]+b"\xff\xff"+data[6:]):
+        assert bad != data
+        with pytest.raises(ValueError):
+            runtime.decode(repair(bad))
+    profile = {"notes":[]}
+    assert not runtime.observe(Reply(_chunks(bytes(len(data)))),time.monotonic()+2,4,profile)
+    assert profile["notes"] and not profile["st"]
+    sample = points.enrich({"profile":profile,"version":4,"types":{},"values":{"CONTEXT_MATCHED":True}})
+    assert not sample["st"] and sample["st_origin"] == "unavailable"
+
+
+def test_remote_symbol_names_and_generation_guard(monkeypatch):
+    from demo import runtime
+    remote = {k.replace("rVpu","rRemoteVoltage"):v for k,v in points.ST.items()}
+    with monkeypatch.context() as m:
+        m.setattr(points,"ST",remote)
+        m.setattr(runtime,"source_hash",lambda: b"A"*32)
+        image = runtime.directory_bytes()
+    trace = bytearray(1664)
+    struct.pack_into("<II",trace,0,35,runtime.layout_tag(remote))
+    struct.pack_into("<I",trace,1660,35)
+    struct.pack_into("<f",trace,20,1.125)
+    profile = {"notes":[]}
+    values = runtime.observe(Reply(_chunks(image)+_chunks(trace,256)),time.monotonic()+1,4,profile)
+    assert not profile["source_match"] and profile["st"] == remote
+    for generation in (35,36):
+        sample = points.enrich({"profile":profile,"version":4,"types":{},"trace":values,
+                                "values":{"CONTEXT_MATCHED":True, "GENERATION":generation}})
+        assert "FB_BESS_JOINT_PQ.rVpu" not in sample["st"]
+        assert sample["st"]["FB_BESS_JOINT_PQ.rRemoteVoltage"] == (1.125 if generation==35 else None)
+    trace[-4:] = bytes(4)
+    assert not points.read_trace(Reply(_chunks(trace,256)),time.monotonic()+1,runtime.decode(image))
+
+
+def test_known_system_prefixes_and_read_errors():
+    from demo.discovery import read_system
+    class Channel(Reply):
+        def _read_reply(self, req, *, maximum, deadline):
+            root, width = struct.unpack_from("<II",req,14)
+            if root==0x06206000:
+                assert width==128
+                return b"\x0e\0"+req[2:8]+b"\x0f\0\x07\0\0\0"
+            assert (root,width) in ((0x06200000,192),(0x0620A200,64))
+            return super()._read_reply(req,maximum=maximum,deadline=deadline)
+    data = [struct.pack("<hhiiiii", 123, 5, 6, 7, 8, 9, 10),struct.pack("<hhhh", 30, 40, 0, 2)]
+    result = read_system(Channel(data),time.monotonic()+1)
+    assert result["device"]["Device"]==123 and result["device"]["KernelVersion"]==10
+    assert "_GL20_ExtSlt[0]" in result["errors"] and "_GL20_ExtSlt[0]" not in result["slots"]
+    assert result["slots"]["_ExtCard[0]"]["MountedModule"]==40
+    with pytest.raises(ValueError):
+        read_system(Reply([b"short"]),time.monotonic()+1)
+    with pytest.raises(TimeoutError):
+        read_system(Reply([]),time.monotonic()-1)
+
+
+def test_other_application_only_reads_identity(monkeypatch):
+    from demo import watch
+    import contextlib
+    channel = Reply([struct.pack("<hhiiiii", 127,5,6,7,8,9,10)])
+    def header(_, key, sequence, deadline):
+        assert key=="bess-client-store-header"
+        return {"magic_u32":12345,"version_u32":4}
+    monkeypatch.setattr(watch.adapter, "_read", header)
+    with pytest.raises(ValueError, match="unknown application layout"):
+        watch.adapter._observe("monitor",lambda:contextlib.nullcontext(channel))
+    sample = points.enrich(watch.adapter._observe("demo",lambda:contextlib.nullcontext(channel),
+                                                 inspect_unknown=watch.identify_only))
+    assert sample["system"]["device"]["Device"]==127
+    assert not sample["registers"] and not sample["terminals"] and not sample["st"]
+
+
+def test_card_channel_exports(tmp_path):
+    from demo.discovery import discover
+    _symbols(tmp_path,("_ExtCard[0].DI2",1,1),("_ExtCard[0].DO3",2,1),("_ExtCard[0].AD1",3,16),
+             ("_ExtCard[0].DA0",4,16),("_ExtCard[0].DI6",5,1),("_GL20_ExtSlt[0].AD1",6,16))
+    mapping,info = discover(tmp_path)
+    assert len(mapping)==4 and all(m["category"]=="端子" for m in info["metadata"].values())
+    assert mapping["_ExtCard[0].AD1"]==(3,16,"INT")
+
+
+def test_automatic_device_mapping_without_any_local_export(tmp_path):
+    """The computer only receives a directory, never the compiler inputs."""
+    from demo import runtime, discovery
+    csv = ("X0\t0x1\t-\t1\nY7\t0x8\t-\t1\nS1.AI2\t0xc\t-\t16\n"
+           "_GL20_ExtSlt[1].ConfigModule\t0x3a\t-\t32\n"
+           "_ExtCard[0].DO1\t0x22\t-\t1\nUnused\t0x7\t-\t16").encode("utf16")
+    data = runtime.directory_bytes(csv)
+    mapping, profile = discovery.discover(tmp_path,"02:01:02:03:04:05")
+    assert not mapping and not list(tmp_path.iterdir())
+    frames = _chunks(data)+_chunks(bytes(1664),256)
+    assert not runtime.observe(Reply(frames),time.monotonic()+1,4,profile)
+    mapping = profile["_device_reads"]
+    assert len(mapping)==5 and mapping["S1.AI2"]==(12,16,"WORD")
+    assert profile["metadata"]["X0"]["origin"]=="PLC 内置构建映射"
+    values = points.read_points(Reply([b"\x01", b"\0", b"\xfe\xff", bytes(4), b"\1"]), mapping, time.monotonic()+1)
+    assert values["X0"] is True and values["Y7"] is False
+    assert values["S1.AI2"]==65534 and values["_ExtCard[0].DO1"] is True
+    assert values["X7"] is None and not list(tmp_path.iterdir())
+    # A local allowlist is authoritative even when it contains no requests.
+    _symbols(tmp_path,("X0",1,1))
+    (tmp_path/"points.json").write_text("{}")
+    _, local = discovery.discover(tmp_path)
+    runtime.observe(Reply(frames),time.monotonic()+1,4,local)
+    assert "_device_reads" not in local and not local["mapped"]
+
+
+@pytest.mark.parametrize("records", [
+    [["X0","BOOL",1],["x0","BOOL",2]], [["X0","BOOL",-1]], [["X0","WORD",1]],
+    [["AI0","BOOL",1]], [["AI0","REAL",2**32]], [["GV.bad/field","INT",1]],
+    [["AI0","unknown",9]], [["X0","BOOL",True]], [["X0","BOOL",0,"write"]],
+    [["X0","BOOL",1]]*65, {"X0":1}, [["COMMAND","BOOL",1]],
+])
+def test_device_selectors_are_bounded(records):
+    from demo.discovery import device_points
+    with pytest.raises(ValueError):
+        device_points(records)
+
+
+@pytest.mark.parametrize('state', ['STOP',None])
+def test_stopped_or_unknown_cpu_does_not_show_held_st_as_live(state):
+    sample = {"hardware":{"CPU GCM":state}, "version":4, "types":{},
+              "values":{"CONTEXT_MATCHED":True,"GENERATION":7},
+              "trace":{"generation":7, "values":{"FB.A":3}}, "profile":{"st":{"FB.A":"INT"}}}
+    points.enrich(sample)
+    assert sample["st"]["FB.A"] is None and sample["st_origin"]=="unavailable"

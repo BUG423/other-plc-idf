@@ -81,3 +81,37 @@ def test_joint_source_contract_drift_rejected_before_candidate_or_device(joint_f
     refresh(f)
     with pytest.raises(ValueError):prepare(f,bench_initial_zero_provisioned=True)
     assert not f['output'].exists()
+
+
+@pytest.mark.parametrize("drift", [False,True])
+def test_debug_headers_part_of_source_chain(joint_fixture, drift, monkeypatch):
+    from demo import points, runtime
+    import hashlib
+    from tools import inspect_vendor_variables
+    from tests.tools.test_vendor_variables import PREAMBLE, fixture as mock_gvt
+    monkeypatch.setattr(inspect_vendor_variables,"PREAMBLE_SHA256",hashlib.sha256(PREAMBLE).hexdigest())
+    f = joint_fixture
+    files = f["files"]
+    for role, filename in (("joint-safety-st","safety.st"), ("joint-controller-st","main.st")):
+        files[role].write_bytes((points.SOURCE/filename).read_bytes())
+    files["source.st"].write_bytes(files["joint-safety-st"].read_bytes()+b"\n"+files["joint-controller-st"].read_bytes())
+    refresh(f)
+    f["report"].update(trace_st=True,debug_symbols=True)
+    csv = "x0\t0x1\t-\t1\ngMode\t0x02100010\t-\t16".encode("utf16")
+    gvt = mock_gvt([("gMode",4,0x02100010)])
+    for role, data in (("VarNameAndAddr.csv", csv), ("变量表.gvt",gvt)):
+        path=f["report_path"].parent/role
+        path.write_bytes(data)
+        f["report"]["inputs"].append(record(path,role))
+    for role, text in (("joint_trace.h",points.snapshot_header()),("joint_symbols.h",runtime.directory_header(csv,gvt))):
+        path=f["report_path"].parent/role
+        path.write_text(text+(" " if drift and role=="joint_symbols.h" else ""))
+        f["report"]["source_chain"].append(record(path,role))
+    f["save"]()
+    if drift:
+        with pytest.raises(ValueError,match="debug layout"):
+            prepare(f,bench_initial_zero_provisioned=True)
+    else:
+        prepare(f,bench_initial_zero_provisioned=True)
+        result = joint.validate_candidate(f["output"]/"application-candidate.json",bench_initial_zero_provisioned=True)
+        assert len(result["files"])==18

@@ -39,17 +39,26 @@ def legacy_builder():
     return module
 
 
-def build(*, source, safety_source, output_dir, bench_initial_zero_provisioned=False, trace_st=False, **options):
+def build(*, source, safety_source, output_dir, bench_initial_zero_provisioned=False,
+          trace_st=False, debug_symbols=False, **options):
     """Build one fresh candidate, explicitly requiring zero-state bench provision.
 
     source/safety_source identify original checked ST; output_dir must be new.
     A sibling immutable combined source is retained as source.st provenance.
+    debug_symbols includes trace_st and a v4 directory in the reserved STORE.
     All inherited flags/timeouts/permissions remain explicit. Failed artifacts
     are preserved, never reused. No zero write or confirmation is synthesized.
     """
     if bench_initial_zero_provisioned is not True:
         raise ValueError('explicit zero-initialization profile required')
     compiler=legacy_builder()
+    if type(debug_symbols) is not bool or type(trace_st) is not bool:
+        raise ValueError("debug options must be boolean")
+    if debug_symbols:
+        # The private builder generates the directory in its frozen inputs
+        # using the same address export and GVT as the native binder.
+        compiler.H_FILES += ('joint_symbols.h',)
+        trace_st = True
     if trace_st:
         from demo.points import snapshot_header
         if (ROOT/'tools/joint_trace.h').read_text() != snapshot_header():
@@ -62,13 +71,14 @@ def build(*, source, safety_source, output_dir, bench_initial_zero_provisioned=F
     if trace_st:
         from demo.points import SOURCE
         if control_raw != (SOURCE/'main.st').read_bytes() or safety_raw != (SOURCE/'safety.st').read_bytes():
-            raise ValueError('trace v3 only supports the current joint FB pair')
+            raise ValueError('trace only supports the current joint FB pair')
     combined_raw=safety_raw+b'\n'+control_raw
     combined=output.parent/(output.name+'-combined-source.st')
     with combined.open('xb') as stream:stream.write(combined_raw)
     combined.chmod(0o444)
     report=compiler.build(source=combined,output_dir=output,**options)
     report['trace_st']=trace_st
+    report['debug_symbols']=debug_symbols
     report['bench_initial_zero_provisioned']=True
     report['provenance_scope']=PROVENANCE_SCOPE
     report['joint_source_composition']={'parts':['joint-safety-st','joint-controller-st'],
@@ -90,6 +100,7 @@ def main(argv=None):
         p.add_argument('--'+name,required=True)
     p.add_argument('--bench-initial-zero-provisioned',action='store_true')
     p.add_argument('--trace-st',action='store_true')
+    p.add_argument('--debug-symbols',action='store_true',help='v4 on-device symbol directory and v3 value slots')
     p.add_argument('--enable-control',action='store_true');p.add_argument('--max-cycles',type=int,default=1)
     p.add_argument('--read-only-probe',action='store_true')
     p.add_argument('--target-dispatch-return',type=int,choices=(0,1),default=0)

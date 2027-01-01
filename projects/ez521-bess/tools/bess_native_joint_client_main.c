@@ -30,7 +30,13 @@
 #include "bess_native_joint_control_adapter.h"
 #include "bess_native_joint_bench_provision.h"
 #include "bess_native_bess_model.h"
-#ifdef PLCIDF_TRACE_V3
+#ifdef PLCIDF_SYMBOLS_V4
+#ifndef PLCIDF_TRACE_V3
+#error "The symbol directory requires trace slots"
+#endif
+#include "joint_symbols.h"
+#define PLCIDF_CLIENT_STATE_VERSION 4u
+#elif defined(PLCIDF_TRACE_V3)
 #define PLCIDF_CLIENT_STATE_VERSION 3u
 #else
 #define PLCIDF_CLIENT_STATE_VERSION 2u
@@ -104,6 +110,10 @@ struct client_state {
 };
 #ifdef PLCIDF_TRACE_V3
 _Static_assert(sizeof(struct client_state)<=2200,"debug image overlaps client state");
+#endif
+#ifdef PLCIDF_SYMBOLS_V4
+_Static_assert(sizeof(struct client_state)<=JOINT_SYMBOL_OFFSET,"symbols overlap client state");
+_Static_assert(JOINT_SYMBOL_OFFSET+JOINT_SYMBOL_SIZE<=2200,"symbols overlap trace");
 #endif
 _Static_assert(sizeof(struct client_state)<=4000,"private state escapes D2000..3999");
 _Static_assert(PLCIDF_CLIENT_ENABLE==0 || PLCIDF_CLIENT_ENABLE==1,"explicit enable is boolean");
@@ -300,6 +310,11 @@ void MAIN(void) {
 #ifdef PLCIDF_TRACE_V3
         /* Invalidate both sequence guards before a new session. */
         for(unsigned i=0;i<4;i++) PLCIDF_CLIENT_STORE[2200+i]=PLCIDF_CLIENT_STORE[3860+i]=0;
+#endif
+#ifdef PLCIDF_SYMBOLS_V4
+        /* Publish the immutable declaration table even while NET2 is down.
+         * No device command, control decision or read from the PC is needed. */
+        publish_symbols(PLCIDF_CLIENT_STORE);
 #endif
         for (unsigned i=0;i<2u*(1172u-1000u);i++) PLCIDF_CLIENT_IO[i]=0;
         const uint32_t ids[4]={0x62010001u,0x62010002u,0x62010003u,0x62010004u};

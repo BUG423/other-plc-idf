@@ -73,13 +73,14 @@ def load_map(directory):
 
 def _bind(spec, symbols, types):
     """Validate declared types against each exact, separately exported operand."""
-    from .discovery import CHANNEL, _FIELDS, _FAMILIES, _member
+    from .discovery import CHANNEL, _CARD_CHANNELS, _FIELDS, _FAMILIES, _member
 
     if not isinstance(spec, dict):
         raise ValueError("points.json 需要点位对象")
     result, metadata = {}, {}
     for label, item in spec.items():
         member = _member(label)
+        card_channel = bool(member and member[2] in _CARD_CHANNELS)
         global_var = label.startswith("GV.") and label[3:].casefold() in types
         if label not in BASE and not CHANNEL.fullmatch(label) and not member and not global_var:
             raise ValueError("未知硬件点 " + label)
@@ -103,7 +104,7 @@ def _bind(spec, symbols, types):
             if kind != expected or label != f"{family}[{slot}].{field}":
                 raise ValueError("槽位字段类型或名称不符 " + label)
             item = {**item, "slot": f"{_FAMILIES[family]} [{slot}]", "field":field,
-                    "description":_FIELDS[field]}
+                    "description":_FIELDS.get(field, "扩展卡通道 "+field)}
         if global_var and key != label[3:].casefold():
             raise ValueError("全局变量与符号名称不一致 " + label)
         digital = label in BASE or label.split(".")[-1].startswith(("DI", "DO"))
@@ -111,13 +112,14 @@ def _bind(spec, symbols, types):
             raise ValueError("点位类型或位宽不符 " + label)
         gain, offset = item.get("gain",1), item.get("offset",0)
         if (any(type(v) not in (float,int) or not math.isfinite(v) for v in (gain,offset))
-                or gain == 0 or ((digital or member or global_var) and {"gain","offset","unit"} & item.keys())):
+                or gain == 0 or ((digital or (member and not card_channel) or global_var)
+                                 and {"gain","offset","unit"} & item.keys())):
             raise ValueError("点位换算配置不合法 " + label)
         if any(not isinstance(item.get(k,""),str) for k in ("description","unit")):
             raise ValueError("点位说明或单位不合法 " + label)
         result[label] = (row["address"], width, kind)
         origin = "CSV + GVT" if key in types else "CSV"
-        category = "扩展模块" if member else "全局变量" if global_var else "端子"
+        category = "扩展模块" if member and not card_channel else "全局变量" if global_var else "端子"
         metadata[label] = {**item, "symbol":row["name"], "address":f"0x{row['address']:08X}",
                            "category":category, "origin":origin}
     return result, metadata
@@ -175,20 +177,25 @@ def read_points(channel, mapping, deadline, *, errors=None):
 def enrich(sample, mapping=None):
     """Attach ST names only for matched decisions. Unknown is never a zero."""
     values = sample["values"]
-    st = dict.fromkeys(ST)
+    device = sample.get("version") == 4
+    fields = sample.get("profile", {}).get("st", ST)
+    st = dict.fromkeys(fields)
     trace = sample.pop("trace", {})
-    if values["CONTEXT_MATCHED"]:
+    running = "hardware" not in sample or sample["hardware"].get("CPU GCM") == "RUN"
+    matched = running and values["CONTEXT_MATCHED"]
+    if matched and not device:
         for block, aliases in ALIASES.items():
             for field, alias in aliases.items():
                 st[f"FB_BESS_JOINT_{block}.{field}"] = values[alias]
         st["FB_BESS_JOINT_PQ.diCandidateCount"] = sample["registers"][1000][96]
-        if trace and trace["generation"] == values["GENERATION"]:
-            st.update(trace["values"])
+    origin = "aliases" if matched and not device else "unavailable"
+    if (matched and trace and trace["generation"] == values["GENERATION"]
+            and trace["values"].keys() == fields.keys()):
+        st.update(trace["values"])
+        origin = "snapshot"
     sample["st"] = st
-    sample["st_origin"] = ("snapshot" if values["CONTEXT_MATCHED"] and trace
-                           and trace["generation"] == values["GENERATION"] else
-                           "aliases" if values["CONTEXT_MATCHED"] else "unavailable")
-    sample["types"].update(ST, **BASE)
+    sample["st_origin"] = origin
+    sample["types"].update(fields, **BASE)
     sample["types"].update({k: v[2] for k, v in (mapping or {}).items()})
     sample["types"].update(sample.get("profile", {}).get("mapped", {}))
     return sample
@@ -202,8 +209,8 @@ TRACE = tuple((0x00407D00 + offset*8, min(256, 3864-offset)*8, "bytes")
 
 def layout_tag():
     """Identify the ordered scalar layout independently of the CPU image."""
-    import hashlib
-    return int.from_bytes(hashlib.sha256(json.dumps(ST).encode()).digest()[:4], "little")
+    from .runtime import layout_tag as tag
+    return tag(ST)
 
 
 def snapshot_header():
@@ -250,23 +257,38 @@ static uint32_t trace_float(float x) {
     return "\n".join(lines)+"\n"
 
 
-def read_trace(channel, deadline):
-    """Read only a detected debug v3 layout. Ignore a torn or foreign snapshot."""
+class ReadRejected(ValueError):
+    """The PLC explicitly refused one correlated, read-only request."""
+
+
+def read_image(channel, deadline, pages):
+    """Read fixed byte pages with a shared monotonic deadline. No retry or write."""
     data = bytearray()
-    for point in TRACE:
+    for point in pages:
         if time.monotonic() >= deadline:
-            raise TimeoutError("ST 快照超时")
+            raise TimeoutError("读取调试映像超时")
         req = request(point, secrets.randbits(16))
         size = 22 + point[1]//8
         reply = channel._read_reply(req, maximum=size, deadline=deadline)
+        if (len(reply) == 14 and reply[:10] ==
+                struct.pack("<H",14)+req[2:8]+b"\x0f"+req[9:10]):
+            raise ReadRejected(f"设备拒绝读取 0x{int.from_bytes(reply[10:], 'little'):08X}")
         if len(reply) != size or reply[:22] != struct.pack("<H", size)+req[2:8]+b"\x02"+req[9:]:
-            raise ValueError("ST 快照回包不匹配")
+            raise ValueError("调试映像回包不匹配")
         data.extend(reply[22:])
+    return bytes(data)
+
+
+def read_trace(channel, deadline, directory=None):
+    """Decode guarded v3 slots using local names or a verified v4 directory."""
+    data = read_image(channel, deadline, TRACE)
+    fields = ST if directory is None else directory["st"]
+    expected = layout_tag() if directory is None else directory["tag"]
     generation, tag = struct.unpack_from("<II", data)
-    if not generation or data[:4] != data[-4:] or tag != layout_tag():
+    if not generation or data[:4] != data[-4:] or tag != expected:
         return {}
     values = {}
-    for i, (key, kind) in enumerate(ST.items(), 2):
+    for i, (key, kind) in enumerate(fields.items(), 2):
         value = struct.unpack_from("<"+FORMATS[kind], data, i*4)[0]
         if kind == "BOOL":
             value = {0: False, 1: True}.get(value)

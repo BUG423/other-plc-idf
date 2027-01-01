@@ -6,11 +6,14 @@ if len(sys.argv)>1 and sys.argv[1]=='--check':
     # script directory can be absent from its initial module search path.
     from importlib.util import find_spec
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from watch import adapter, CDC, DEBUG, cpu, WATCH, discovery, points
+    from watch import adapter, CDC, DEBUG, cpu, WATCH, discovery, points, symbols
     from tools.bess_joint_context import validate_source_layout
     from tools.monitor_device import decode_diagnostics
     from tools import easy521_memory_protocol as codec
     validate_source_layout()
+    if symbols.decode(symbols.directory_bytes())["st"] != points.ST:
+        raise ValueError("本地 ST 目录校验失败")
+    print("joint v2/v3/v4 · 本机 ST 源码摘要", symbols.source_hash().hex()[:12])
     cpu.parse_read_request(cpu.build_read_request(profile=cpu.VENDOR_GCM_STATE, sequence=11), profile=cpu.VENDOR_GCM_STATE)
     for key in (*adapter._PROFILES, *DEBUG):
         codec.parse_read_request(codec.build_read_request(profile=key,sequence=12),profile=key)

@@ -19,6 +19,9 @@ th{position:sticky;top:0;background:#182331}td,code,.bank button{font:13px ui-mo
 #slots{grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));margin-bottom:12px}
 #slots button{text-align:left;line-height:1.7}#slots b{font:600 16px system-ui;margin:0 0 6px}
 #profile{line-height:1.65;overflow-wrap:anywhere}#slots small{display:block}
+#device{margin-top:10px;border-left:3px solid #5489ad;padding:0 12px;overflow-wrap:anywhere}
+#device p{margin:7px 0}#ident{font-weight:600}#inventory article{font-size:13px}
+#inventory b{margin:3px 0 6px;font:600 14px system-ui}#inventory small{display:block;line-height:1.6}
 #code{overflow:auto;max-height:360px;background:#0e1822;line-height:1.7;border-radius:6px}
 #code div{white-space:pre;min-width:max-content;padding:3px 10px}
 #code small{display:inline-block;width:45px;color:#7792ac}
@@ -28,16 +31,21 @@ th{position:sticky;top:0;background:#182331}td,code,.bank button{font:13px ui-mo
 #inspect span{flex:1;overflow-wrap:anywhere}#trend{width:200px;height:42px}
 @media(max-width:880px){.bank{grid-template-columns:repeat(4,minmax(0,1fr))}td,th{padding:8px 3px;font-size:12px}#trend{width:120px}}
 </style>
-<main><small>PLC-IDF　 /　 EASY521-0808TN　 /　 TYPE-C 只读</small>
+<main><small>PLC-IDF　 /　 Easy52x USB　 /　 TYPE-C 只读</small>
 <header><h1>在线调试</h1><strong id="status">等待采样</strong><button id="pause" disabled>冻结画面</button></header>
 <section id="cards"></section>
+<div id="device" aria-live="polite">
+<p id="ident">等待 USB 识别</p>
+<section id="inventory"></section>
+<p id="symbols"></p>
+</div>
 <p id="mapping"></p>
 <p id="profile"></p>
 <section id="slots" aria-label="扩展模块"></section>
 <div id="pins"></div>
 <p>Y、DO 和 AO 显示输出映像。实际端子电压和执行器动作需独立反馈。网口配置不代表物理链路。</p>
 <details id="source"><summary>ST 源码与变量 · 查看功能块退出值</summary>
-<nav><select id="block" aria-label="功能块"></select><p>本地源码，未核对运行镜像。点击变量筛选。动态下标展开整组，无法还原循环每一步。</p></nav>
+<nav><select id="block" aria-label="功能块"></select><p id="sourceProof">本地源码，未核对运行镜像。点击变量筛选。</p></nav>
 <div id="code"></div></details>
 <nav><input id="search" placeholder="搜索变量、点位、符号或地址">
 <select id="group"><option>全部</option><option>端子</option><option>扩展模块</option><option>全局变量</option><option>ST 变量</option><option>硬件与系统</option><option>运行变量</option><option>程序接口</option><option>寄存器</option></select>
@@ -49,9 +57,9 @@ th{position:sticky;top:0;background:#182331}td,code,.bank button{font:13px ui-mo
 <p>— 表示未取得有效值。采样跨扫描周期，寄存器可能保留旧数据。冻结仅影响本页，趋势只保留在内存。</p></main>
 <script>
 const $=id=>document.getElementById(id), body=document.querySelector('tbody')
-let catalog={base:{},mapped:{},st:{},metadata:{},source:{}}
+let catalog={base:{},mapped:{},st:{},metadata:{},source:{}}, localCatalog=catalog
 let frozen=false, sample=null, prev=new Map(), rows=[], selected='', historyPoints=[]
-const pinButtons=new Map(), codeValues=[]
+const pinButtons=new Map(), codeValues=[], traceAddresses=new Map()
 function show(v,t){
  if(v==null)return '—'
  if(typeof v==='boolean')return v?'● ON':'○ OFF'
@@ -65,6 +73,8 @@ function format(k,v,t){
  return Number.isFinite(x)?Number(x.toPrecision(8))+' '+(m.unit??''):'换算超限'
 }
 function detail(k,v,t,g){
+ if(k.startsWith('_DevInfo.')||g==='硬件与系统'&&k.startsWith('_')&&k.includes('[0].'))
+  return 'USB 结构读数 · 偏移待实机核对'
  if(g==='端子'||g==='全局变量'||g==='扩展模块'){
   if(!(k in catalog.mapped))return '未映射'
   if(sample?.point_errors?.[k])return sample.point_errors[k]
@@ -72,7 +82,9 @@ function detail(k,v,t,g){
  }
  if(g==='ST 变量'){
   if(!sample)return '未采样'
+  if(sample.hardware['CPU GCM']!=='RUN')return 'CPU 未确认运行'
   if(v!=null)return sample.st_origin==='snapshot'?'退出快照':'决策映射'
+  if(sample.values.CONTEXT_MATCHED&&sample.version===4)return '快照代次或布局不符'
   return sample.st_origin==='unavailable'?'无匹配决策':sample.version===2?'v2 未发布':'快照无效'
  }
  return v==null?'未知':g==='寄存器'?'原始字':'已采样'
@@ -91,7 +103,7 @@ function inspect(append){
  ctx.clearRect(0,0,400,84)
  if(!selected)return
  const [g,k,t,v]=row??['',selected,'',null], m=catalog.metadata[k]
- $('detail').textContent=[k,m?.description,m?.symbol,m?.address,m?.origin,t,format(k,v,t),detail(k,v,t,g)].filter(Boolean).join('  ·  ')
+ $('detail').textContent=[k,m?.description,m?.symbol,m?.address,m?.origin,traceAddresses.get(k),t,format(k,v,t),detail(k,v,t,g)].filter(Boolean).join('  ·  ')
  if(!['number','boolean'].includes(typeof v)){historyPoints=[];return}
  if(append||!historyPoints.length){historyPoints.push(Number(v));if(historyPoints.length>60)historyPoints.shift()}
  const min=Math.min(...historyPoints),max=Math.max(...historyPoints)
@@ -108,7 +120,7 @@ function draw(){
  for(const [g,k,t,v] of rows){
   const old=prev.get(k), changed=old!=null&&v!=null&&v!==old, m=catalog.metadata[k]
   if(($('group').selectedIndex&&$('group').value!==g)||($('diff').checked&&!changed)||($('valid').checked&&v==null))continue
-  if(q&&![k,m?.symbol,m?.description,m?.address,m?.slot].some(s=>s?.toLowerCase().includes(q)))continue
+  if(q&&![k,m?.symbol,m?.description,m?.address,m?.slot,traceAddresses.get(k)].some(s=>s?.toLowerCase().includes(q)))continue
   const tr=document.createElement('tr')
   tr.className=k===selected?'picked':changed?'changed':''
   for(const text of [g,k,t,format(k,v,t),format(k,old,t),detail(k,v,t,g)])tr.insertCell().textContent=text
@@ -203,17 +215,59 @@ function renderCode(){
 }
 function refreshCode(){
  for(const [key,button,mark] of codeValues){
-  const v=sample?.st?.[key]
+  const v=catalog.source_match===false?null:sample?.st?.[key]
   mark.textContent=key.endsWith('[')?' ↗':'  '+show(v,catalog.st[key])
   button.title=key
  }
 }
 $('block').onchange=renderCode
 $('source').ontoggle=refreshCode
+function identity(s){
+ const sys=s.system, device=sys?.device, panel=$('inventory')
+ panel.replaceChildren()
+ $('ident').textContent=sys?'型号 ID '+show(device.Device)+'　厂商 ID '+show(device.Vender)+
+   '　硬件版本 '+show(device.HWVersion)+'　软件版本 '+show(device.SWVersion)+
+   '　·　系统字段待实机核对':'等待设备回读 · 工程目标 Easy521-0808TN'
+ const desc=$('symbols'), v4=s.version===4
+ desc.title=s.source_sha256??''
+ desc.textContent=!s.hardware?'当前离线，数值已清空':s.version==null?'尚未绑定应用程序':v4?
+  !s.source_sha256?'设备符号目录不可用':
+   'PLC 符号目录 · '+Object.keys(catalog.st).length+' 项 · ST '+s.source_sha256.slice(0,12)+
+   (catalog.source_match?' · 本机源码与布局匹配':' · 仅按设备符号显示'):
+  '本机 ST 声明 · '+(s.version===3?'按布局标记核对退出快照':'v2 仅发布部分决策字段')
+ $('source').hidden=catalog.source_match===false
+ $('sourceProof').textContent=sample&&catalog.source_match?
+  '设备目录中的 ST 摘要与本机一致。显示功能块退出值。':'本地源码，未核对运行镜像。点击变量筛选。'
+ if(!sys)return
+ for(const [key,root] of Object.entries(sys.roots)){
+  const e=sys.errors[key], f=sys.slots[key]
+  if(key==='_DevInfo'&&!e)continue
+  const card=document.createElement('article'), top=document.createElement('b'), info=document.createElement('small')
+  const name=key==='_ExtCard[0]'?'扩展卡 [0]':key==='_GL20_ExtSlt[0]'?'GL20 [0]':'设备信息'
+  top.textContent=name+'　'+root
+  if(e){info.textContent=e;card.className='warn'}
+  else if(f){
+   const cfg=f.ConfigModule, actual=f.MountedModule
+   const status=cfg!==actual?'代码不同':!actual?'未确认实装':'代码一致'
+   if(cfg!==actual)card.className='warn'
+   card.append(top,'组态 '+cfg+'　实装 '+actual+'　·　'+status)
+   info.textContent='逻辑 '+show(f.LogicVersion)+'　软件 '+show(f.SWVersion)+'　·　根地址前缀'
+   for(const [field,val] of Object.entries(f))
+    rows.push(['硬件与系统',key+'.'+field,key.startsWith('_GL20')?'DINT':'INT',val])
+  }
+  if(!top.parentNode)card.append(top)
+  card.append(info);panel.append(card)
+ }
+}
 function update(s){
  const changed=s.profile&&s.profile.revision!==catalog.revision
  if(changed){
-  catalog={...catalog,...s.profile}
+  catalog={...localCatalog,...s.profile}
+  traceAddresses.clear()
+  // STORE starts at D2000. The first 4-byte trace slot is at byte 2208.
+  if(s.version===4&&s.source_sha256)Object.keys(catalog.st).forEach((key,i)=>{
+   traceAddresses.set(key,'快照 D'+(3104+i*2)+'–D'+(3105+i*2)+' · STORE +'+(2208+i*4)+' B')
+  })
   selected='';$('detail').textContent='设备或点位表已切换，已清空趋势。'
   $('search').value='';$('group').selectedIndex=0;$('diff').checked=false
   pins()
@@ -224,10 +278,11 @@ function update(s){
  prev=new Map(continuous?rows.map(([,k,,v])=>[k,v]):[])
  if(!continuous)historyPoints=[]
  rows=[]; sample=s.hardware?s:null
+ identity(s)
  $('cards').replaceChildren()
  $('status').className=sample?'':'warn'
- $('status').textContent=sample?'实时 · v'+s.version+' · '+new Date(s.sample_ms).toLocaleTimeString()+' · 读取 '+s.age_ms+' ms':s.status
- $('profile').textContent=[s.hardware?.['Ethernet MAC'],sample?catalog.scope:'离线点位目录',...(catalog.notes??[])].filter(Boolean).join(' · ')
+ $('status').textContent=sample?(s.version==null?'仅设备识别':'实时 · v'+s.version)+' · '+new Date(s.sample_ms).toLocaleTimeString()+' · 读取 '+s.age_ms+' ms':s.status
+ $('profile').textContent=[s.hardware?.['Ethernet MAC'],sample?catalog.scope:'离线点位目录',...(s.profile?.notes??catalog.notes??[])].filter(Boolean).join(' · ')
  $('profile').className=catalog.notes?.length?'warn':''
  for(const [k,button] of pinButtons){
   const v=s.terminals?.[k]??null,t=catalog.mapped[k]??'BOOL'
@@ -239,7 +294,7 @@ function update(s){
  modules(s)
  const terminals=[...pinButtons.keys()],globals=rows.filter(r=>r[0]==='全局变量')
  $('mapping').textContent='端子已配置 '+terminals.filter(k=>k in catalog.mapped).length+' / '+pinButtons.size+' · 有效 '+terminals.filter(k=>s.terminals?.[k]!=null).length+' · 全局变量 '+globals.filter(r=>r[3]!=null).length+' / '+globals.length+' · ST 有效值 '+Object.values(s.st??{}).filter(v=>v!=null).length+' / '+Object.keys(catalog.st).length+' · '+({snapshot:'功能块退出快照',aliases:'决策字段映射',unavailable:'无匹配决策'}[s.st_origin]??'未采样')
- if(sample){
+ if(sample&&s.version!=null){
   for(const [k,v] of Object.entries({'CPU':s.hardware['CPU GCM'],'IPv4':s.hardware.IPv4,'TCP 会话':s.values.TCP_CONNECTED,'系统错误数':s.hardware['_CurErrLst.Quantity'],'发布序号':s.scan_count})){
    const card=document.createElement('article'),n=document.createElement('b')
    n.textContent=show(v);card.append(k,n);$('cards').append(card)
@@ -267,6 +322,6 @@ async function poll(){
  $('pause').disabled=!sample
  setTimeout(poll,500)
 }
-fetch('catalog').then(r=>r.json()).then(c=>{catalog=c;setup();poll()})
+fetch('catalog').then(r=>r.json()).then(c=>{localCatalog=c;catalog=c;setup();poll()})
  .catch(()=>update({status:'无法加载点位表，请刷新页面'}))
 </script></html>

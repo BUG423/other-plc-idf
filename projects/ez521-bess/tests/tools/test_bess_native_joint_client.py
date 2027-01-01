@@ -59,6 +59,12 @@ int main(int argc,char**argv) {
     scan(0);struct client_state s=load_state();
     assert(s.magic==UINT32_C(0x424a4c50) && s.version==PLCIDF_CLIENT_STATE_VERSION);
     assert(sizeof(struct client_state)<=4000);
+#ifdef PLCIDF_SYMBOLS_V4
+    assert(s.version==4);
+    assert(!memcmp((const void *)(PLCIDF_CLIENT_STORE+1080),joint_symbols,1120));
+    /* Directory available before the first successful FC03. No samples yet. */
+    assert(!memcmp((const void *)(PLCIDF_CLIENT_STORE+2200),"\0\0\0\0",4));
+#endif
     if(scenario==3 || scenario==4) {
         for(unsigned i=0;i<1000;i++) {
             scan(i%3);s=load_state();
@@ -105,6 +111,10 @@ int main(int argc,char**argv) {
     float captured;
     memcpy(&captured,&trace[5],4);
     assert(captured==s.control.monitor.used_values[0]);
+#ifdef PLCIDF_SYMBOLS_V4
+    /* Emit only the synthetic harness's in-memory debug region to the test. */
+    assert(fwrite((const void *)(PLCIDF_CLIENT_STORE+1080),1,2784,stdout)==2784);
+#endif
 #endif
     assert(context_real(8)==.2f && context_real(24)==0 && context_real(26)==0);
     for(unsigned i=0;i<7;i++)assert(context_real(10+2*i)==s.control.monitor.used_values[i]);
@@ -150,10 +160,19 @@ def actual_joint_main(tmp_path_factory, request):
         graph = from_ld(export_plcopen(source.read_text())['xml'])
         source.write_text(import_graph(graph)['source'])
     p=subprocess.run([str(matiec/'bin/iec2c'),'-I',str(matiec/'lib'),'-T',str(generated),str(source)],text=True,capture_output=True,timeout=30);assert p.returncode==0,p.stderr
+    if request.param == 'original':
+        from demo.runtime import directory_header
+        csv = "X0\t0x1\t-\t1\nS1.AI0\t0x31\t-\t16".encode("utf16")
+        (generated/'joint_symbols.h').write_text(directory_header(csv))
     h=path/'harness.c';h.write_text(HARNESS);bins={}
-    for mode in ('single','continuous','target-one','model','trace'):
+    for mode in ('single','continuous','target-one','model','trace','directory'):
+        if mode=='directory' and request.param!='original':
+            continue  # The header digest is specific to the exact original ST input.
         binary=path/mode
-        args=[cc,*(['-DPLCIDF_TRACE_V3=1'] if mode=='trace' else []),'-std=c11','-O2','-fno-math-errno','-fsanitize=undefined','-fno-sanitize-recover=all',
+        debug = ['-DPLCIDF_TRACE_V3=1'] if mode in ('trace','directory') else []
+        if mode=='directory':
+            debug.append('-DPLCIDF_SYMBOLS_V4=1')
+        args=[cc,*debug,'-std=c11','-O2','-fno-math-errno','-fsanitize=undefined','-fno-sanitize-recover=all',
             '-Werror=implicit-function-declaration','-Werror=incompatible-pointer-types','-DPLCIDF_CLIENT_ENABLE=1',
             f'-DPLCIDF_CLIENT_MAX_CYCLES={2 if mode=="single" else 0}',
             f'-DPLCIDF_CLIENT_TARGET_DISPATCH_RETURN={1 if mode=="target-one" else 0}',
@@ -172,6 +191,37 @@ def actual_joint_main(tmp_path_factory, request):
 def test_complete_real_joint_main(actual_joint_main,mode,scenario):
     p=subprocess.run([str(actual_joint_main[mode]),str(scenario)],text=True,capture_output=True,timeout=10)
     assert p.returncode==0,p.stderr
+
+
+def test_runtime_from_generated_main(actual_joint_main):
+    """Decode the exact directory and values emitted by the compiled ST pair."""
+    import struct
+    import time
+    from demo import runtime, points
+    if 'directory' not in actual_joint_main:
+        # FBD rebuild has a different source identity and uses trace v3 only.
+        assert 'trace' in actual_joint_main
+        return
+    for scenario in (1, 5, 8):
+        result = subprocess.run([str(actual_joint_main['directory']), str(scenario)],
+                                capture_output=True, timeout=10, check=True)
+        assert len(result.stdout) == 2784
+
+        class Memory:
+            def _read_reply(self, req, *, maximum, deadline):
+                address, bits = struct.unpack_from('<II',req,14)
+                start = (address-0x00407D00)//8-1080
+                assert req[8] == 1 and req[3] == 3 and 0 <= start < len(result.stdout)
+                data = result.stdout[start:start+bits//8]
+                return struct.pack('<H', maximum)+req[2:8]+b'\x02'+req[9:]+data
+
+        profile = {"notes":[], "allow_device_map":True}
+        trace = runtime.observe(Memory(), time.monotonic()+1, 4, profile)
+        assert profile["source_match"] and profile["st"] == points.ST
+        assert profile["_device_reads"] == {"X0":(1,1,"BOOL"), "S1.AI0":(49,16,"WORD")}
+        assert len(trace["values"]) == 413 and not profile["notes"]
+        assert trace["values"]["FB_BESS_JOINT_PQ.rVpu"] == pytest.approx(.88706234)
+        assert all(value is not None for value in trace["values"].values())
 
 
 def test_builder_requires_explicit_provision_before_creating_output(tmp_path):

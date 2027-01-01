@@ -1,4 +1,4 @@
-"""Private Easy521 joint native v2 interface snapshots for PLC-IDF schema 3.
+"""Easy521 joint native v2-v4 shared interface snapshots for PLC-IDF schema 3.
 
 Only monitor with explicit interface-only options can open the macOS CDC
 endpoint. One observation uses fixed memory READ profiles and existing project
@@ -119,7 +119,7 @@ def _values(first, context, last):
     return values
 
 
-def _observe(session, channel_type=None, *, inspect_io=None):
+def _observe(session, channel_type=None, *, inspect_io=None, inspect_unknown=None):
     from tools.bess_joint_context import decode_context, validate_source_layout
     if channel_type is None:
         from tools.easy521_macos_usb import SerialReads as channel_type
@@ -130,8 +130,15 @@ def _observe(session, channel_type=None, *, inspect_io=None):
         deadline = started + 4.0  # Shared by all four fixed reads after USB discovery.
         sequence = secrets.randbits(16)
         header = _read(channel, "bess-client-store-header", sequence, deadline)
-        if (header["magic_u32"], header["version_u32"]) != _JOINT_HEADER and not (
-                inspect_io and header["magic_u32"] == _JOINT_HEADER[0] and header["version_u32"] == 3):
+        # v3/v4 retain the four fixed mailbox reads. Additional symbol
+        # pages are requested only by the opt-in desktop inspection hook.
+        if (header["magic_u32"] != _JOINT_HEADER[0]
+                or header["version_u32"] not in (_JOINT_HEADER[1], 3, 4)):
+            if inspect_unknown:
+                # Only the local viewer opts in. No joint interpretation or
+                # custom point reads when another application occupies STORE.
+                return {**inspect_unknown(channel, deadline), "run_id": session,
+                        "age_ms": round((time.monotonic()-started)*1000), "source_sha256": None}
             raise ValueError("unknown application layout")
         first = _diagnostic(channel, (sequence + 1) & 0xffff, deadline)
         words = _read(channel, "bess-client-io", (sequence + 2) & 0xffff, deadline)["words"]

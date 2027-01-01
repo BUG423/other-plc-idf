@@ -54,8 +54,32 @@ def _core():
         if (report.get('bench_initial_zero_provisioned') is not True or
                 report.get('provenance_scope') != PROVISION_SCOPE):
             raise ValueError('joint build lacks explicit PLC zero-ACK startup scope')
-        checked = original_association(report_raw, read, baseline, **options)
+        trace = report.get("trace_st", False)
+        directory = report.get("debug_symbols", False)
+        if type(trace) is not bool or type(directory) is not bool or (directory and not trace):
+            raise ValueError("invalid joint debug options")
+        roles = module.SOURCE_ROLES
+        try:
+            # This isolated validator must also bind the debug headers. Never
+            # allow a debug-only extra role for a normal v2 image.
+            module.SOURCE_ROLES = roles | ({"joint_trace.h"} if trace else set()) | (
+                {"joint_symbols.h"} if directory else set())
+            checked = original_association(report_raw, read, baseline, **options)
+        finally:
+            module.SOURCE_ROLES = roles
         sources = {item['role']: read(item['path']) for item in report['source_chain']}
+        if trace:
+            from demo import points, runtime
+            if directory:
+                inputs = {item['role']: item['path'] for item in report['inputs']}
+                if not {'VarNameAndAddr.csv','变量表.gvt'} <= inputs.keys():
+                    raise ValueError("missing joint debug symbol inputs")
+                expected = runtime.directory_header(read(inputs["VarNameAndAddr.csv"]),
+                                                    read(inputs["变量表.gvt"])).encode('ascii')
+            if (sources["joint_trace.h"] != points.snapshot_header().encode()
+                    or report["source_sha256"] != runtime.source_hash().hex()
+                    or (directory and sources["joint_symbols.h"] != expected)):
+                raise ValueError("joint debug layout or source hash differs")
         composition = report.get('joint_source_composition')
         if (not isinstance(composition, dict) or
                 composition.get('parts') != ['joint-safety-st', 'joint-controller-st'] or

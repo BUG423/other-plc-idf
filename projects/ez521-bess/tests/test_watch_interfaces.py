@@ -216,6 +216,14 @@ def test_unavailable_context_never_fills_values_from_another_session(channel, ch
     assert values["Q_OUTCOME"] == 4
 
 
+@pytest.mark.parametrize("version",[3,4])
+def test_debug_images_keep_the_same_interface_only_contract(channel, version):
+    channel.packets[0] = (0x424A4C50, version)
+    report = adapter.execute("monitor", request())
+    assert report["ok"] and report["sample"]["values"]["CONTEXT_MATCHED"]
+    assert len(channel.calls)==4 and "st" not in report["sample"]
+
+
 @pytest.mark.parametrize("failure,count", [
     ("version", 1), ("bad_diag", 2), ("restarted", 4), ("timeout", 1), ("sequence", 1)])
 def test_failed_reads_remain_unknown_and_do_not_retry(channel, failure, count):
